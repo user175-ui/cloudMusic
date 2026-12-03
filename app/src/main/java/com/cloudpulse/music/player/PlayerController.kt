@@ -85,11 +85,11 @@ class PlayerController(
     }
 
     init {
-        connectService()
         startProgressAndListenTimer()
     }
 
-    private fun connectService() {
+    fun connectIfNeeded() {
+        if (mediaController != null) return
         scope.launch {
             try {
                 val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -97,7 +97,7 @@ class PlayerController(
                 controller.addListener(playerListener)
                 mediaController = controller
             } catch (_: Exception) {
-                // 等待前台调用时重连
+                // 等待播放触发时再重连
             }
         }
     }

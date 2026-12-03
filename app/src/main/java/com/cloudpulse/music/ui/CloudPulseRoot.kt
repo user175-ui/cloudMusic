@@ -103,6 +103,7 @@ fun CloudPulseRoot(container: AppContainer) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
+        playerController.connectIfNeeded()
         repository.refreshAccountState()
     }
 
@@ -116,30 +117,41 @@ fun CloudPulseRoot(container: AppContainer) {
 
     CloudPulseTheme(themeMode = themeMode) {
         val colors = LocalCloudPulseColors.current
+        val bgBackdrop = rememberLayerBackdrop {
+            drawRect(colors.background)
+            drawContent()
+        }
         val mainBackdrop = rememberLayerBackdrop {
             drawRect(colors.background)
             drawContent()
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // 底层背景 + 主页面内容注册为 Kyant0/AndroidLiquidGlass 采样源
+            // 底层背景 + 主页面内容注册为外层悬浮控件的 Liquid Glass 采样源
             Box(
                 modifier = Modifier
                     .layerBackdrop(mainBackdrop)
                     .fillMaxSize()
             ) {
-                FluidMeshBackground(
-                    fluidColors = fluidColors,
-                    scrimColor = colors.scrim,
-                    baseBackground = colors.background,
-                    blobAlpha = if (colors.isDark) 0.62f else 0.36f
-                )
+                // 仅背景层注册为 bgBackdrop，供页面内部控件安全采样，杜绝 GraphicsLayer 自引用崩溃
+                Box(
+                    modifier = Modifier
+                        .layerBackdrop(bgBackdrop)
+                        .fillMaxSize()
+                ) {
+                    FluidMeshBackground(
+                        fluidColors = fluidColors,
+                        scrimColor = colors.scrim,
+                        baseBackground = colors.background,
+                        blobAlpha = if (colors.isDark) 0.62f else 0.36f
+                    )
+                }
 
                 val currentSub = subRoute
                 if (currentSub != null) {
                     when (currentSub) {
                         is SubRoute.PlaylistDetail -> PlaylistDetailScreen(
-                            backdrop = mainBackdrop,
+                            backdrop = bgBackdrop,
                             playlist = currentSub.playlist,
                             isLikedPlaylist = currentSub.isLiked,
                             repository = repository,
@@ -152,7 +164,7 @@ fun CloudPulseRoot(container: AppContainer) {
                         )
 
                         SubRoute.Stats -> ListeningStatsScreen(
-                            backdrop = mainBackdrop,
+                            backdrop = bgBackdrop,
                             repository = repository,
                             currentTrackId = playerState.currentTrack?.id,
                             downloadedIds = downloadedIds,
@@ -162,7 +174,7 @@ fun CloudPulseRoot(container: AppContainer) {
                         )
 
                         SubRoute.Downloads -> DownloadsScreen(
-                            backdrop = mainBackdrop,
+                            backdrop = bgBackdrop,
                             repository = repository,
                             currentTrackId = playerState.currentTrack?.id,
                             onBack = { subRoute = null },
@@ -170,7 +182,7 @@ fun CloudPulseRoot(container: AppContainer) {
                         )
 
                         SubRoute.Settings -> SettingsScreen(
-                            backdrop = mainBackdrop,
+                            backdrop = bgBackdrop,
                             repository = repository,
                             preferences = preferences,
                             themeMode = themeMode,
@@ -183,7 +195,7 @@ fun CloudPulseRoot(container: AppContainer) {
                 } else {
                     when (activeTab) {
                         MainTab.DISCOVER -> DiscoverScreen(
-                            backdrop = mainBackdrop,
+                            backdrop = bgBackdrop,
                             repository = repository,
                             isLoggedIn = userProfile != null,
                             currentTrackId = playerState.currentTrack?.id,
@@ -200,7 +212,7 @@ fun CloudPulseRoot(container: AppContainer) {
                         )
 
                         MainTab.SEARCH -> SearchScreen(
-                            backdrop = mainBackdrop,
+                            backdrop = bgBackdrop,
                             repository = repository,
                             autoFocus = searchAutoFocus,
                             onAutoFocusConsumed = { searchAutoFocus = false },
@@ -212,7 +224,7 @@ fun CloudPulseRoot(container: AppContainer) {
                         )
 
                         MainTab.LIBRARY -> LibraryScreen(
-                            backdrop = mainBackdrop,
+                            backdrop = bgBackdrop,
                             repository = repository,
                             preferredQuality = audioQuality,
                             onOpenLogin = { showLoginSheet = true },

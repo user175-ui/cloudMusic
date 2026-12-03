@@ -149,7 +149,7 @@ fun FluidMeshBackground(
 
 /**
  * 基于 Kyant0/AndroidLiquidGlass (backdrop) 的真正 GPU 实时 AGSL 液态玻璃修饰符。
- * 严格按 WWDC 2025 Session 219 原则，仅用于悬浮控制层。
+ * Android 13+ 开启完整 AGSL 透镜折射 + 色散；Android 12 降级为模糊；Android 11 及以下平滑回退半透明。
  */
 @Composable
 fun Modifier.liquidGlass(
@@ -159,22 +159,35 @@ fun Modifier.liquidGlass(
     blurRadiusPx: Float = 16f,
     refractionHeightPx: Float = 24f,
     refractionAmountPx: Float = 44f
-): Modifier = this.drawBackdrop(
-    backdrop = backdrop,
-    shape = { shape },
-    effects = {
-        vibrancy()
-        blur(blurRadiusPx)
-        lens(
-            refractionHeight = refractionHeightPx,
-            refractionAmount = refractionAmountPx,
-            chromaticAberration = true
+): Modifier {
+    val sdk = android.os.Build.VERSION.SDK_INT
+    return if (sdk >= android.os.Build.VERSION_CODES.S) {
+        this.drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                if (sdk >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    vibrancy()
+                    blur(blurRadiusPx)
+                    lens(
+                        refractionHeight = refractionHeightPx,
+                        refractionAmount = refractionAmountPx,
+                        chromaticAberration = true
+                    )
+                } else {
+                    blur(blurRadiusPx)
+                }
+            },
+            onDrawSurface = {
+                drawRect(surfaceTint)
+            }
         )
-    },
-    onDrawSurface = {
-        drawRect(surfaceTint)
+    } else {
+        this
+            .clip(shape)
+            .background(surfaceTint.copy(alpha = (surfaceTint.alpha * 1.45f).coerceAtMost(0.92f)))
     }
-)
+}
 
 /**
  * 悬浮液态玻璃迷你播放条（位于底部三 Tab 导航胶囊上方）。
