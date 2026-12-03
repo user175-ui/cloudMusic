@@ -1,0 +1,138 @@
+package com.cloudpulse.music.data.local
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import com.cloudpulse.music.data.model.Track
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName = "recent_plays")
+data class RecentPlayEntity(
+    @PrimaryKey val trackId: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val coverUrl: String,
+    val durationMs: Long,
+    val fee: Int,
+    val playCount: Int,
+    val lastPlayedAt: Long
+) {
+    fun toTrack() = Track(trackId, title, artist, album, coverUrl, durationMs, fee)
+}
+
+@Entity(tableName = "daily_listen_stats")
+data class DailyListenStatEntity(
+    @PrimaryKey val dayKey: String, // yyyy-MM-dd
+    val listenSeconds: Long
+)
+
+@Entity(tableName = "downloaded_tracks")
+data class DownloadedTrackEntity(
+    @PrimaryKey val trackId: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val coverUrl: String,
+    val durationMs: Long,
+    val localPath: String,
+    val qualityLabel: String,
+    val sizeBytes: Long,
+    val downloadedAt: Long
+) {
+    fun toTrack() = Track(
+        id = trackId,
+        title = title,
+        artist = artist,
+        album = album,
+        coverUrl = coverUrl,
+        durationMs = durationMs,
+        isDownloaded = true,
+        localPath = localPath
+    )
+}
+
+@Entity(tableName = "search_history")
+data class SearchHistoryEntity(
+    @PrimaryKey val keyword: String,
+    val updatedAt: Long
+)
+
+@Dao
+interface MusicDao {
+
+    // 最近播放
+    @Query("SELECT * FROM recent_plays ORDER BY lastPlayedAt DESC LIMIT 50")
+    fun observeRecentPlays(): Flow<List<RecentPlayEntity>>
+
+    @Query("SELECT * FROM recent_plays WHERE trackId = :id LIMIT 1")
+    suspend fun getRecentPlay(id: Long): RecentPlayEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecentPlay(entity: RecentPlayEntity)
+
+    // 本地听歌时长统计
+    @Query("SELECT COALESCE(listenSeconds, 0) FROM daily_listen_stats WHERE dayKey = :dayKey")
+    fun observeDayListenSeconds(dayKey: String): Flow<Long?>
+
+    @Query("SELECT COALESCE(SUM(listenSeconds), 0) FROM daily_listen_stats")
+    fun observeTotalListenSeconds(): Flow<Long>
+
+    @Query("SELECT listenSeconds FROM daily_listen_stats WHERE dayKey = :dayKey LIMIT 1")
+    suspend fun getDayListenSeconds(dayKey: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDayListenStat(entity: DailyListenStatEntity)
+
+    // 离线下载
+    @Query("SELECT * FROM downloaded_tracks ORDER BY downloadedAt DESC")
+    fun observeDownloads(): Flow<List<DownloadedTrackEntity>>
+
+    @Query("SELECT * FROM downloaded_tracks WHERE trackId = :trackId LIMIT 1")
+    suspend fun getDownload(trackId: Long): DownloadedTrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDownload(entity: DownloadedTrackEntity)
+
+    @Query("DELETE FROM downloaded_tracks WHERE trackId = :trackId")
+    suspend fun deleteDownload(trackId: Long)
+
+    // 搜索历史
+    @Query("SELECT keyword FROM search_history ORDER BY updatedAt DESC LIMIT 12")
+    fun observeSearchHistory(): Flow<List<String>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSearchHistory(entity: SearchHistoryEntity)
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearSearchHistory()
+}
+
+@Database(
+    entities = [
+        RecentPlayEntity::class,
+        DailyListenStatEntity::class,
+        DownloadedTrackEntity::class,
+        SearchHistoryEntity::class
+    ],
+    version = 1,
+    exportSchema = false
+)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun musicDao(): MusicDao
+
+    companion object {
+        fun create(context: Context): AppDatabase = Room.databaseBuilder(
+            context.applicationContext,
+            AppDatabase::class.java,
+            "cloudpulse.db"
+        ).fallbackToDestructiveMigration(true).build()
+    }
+}
