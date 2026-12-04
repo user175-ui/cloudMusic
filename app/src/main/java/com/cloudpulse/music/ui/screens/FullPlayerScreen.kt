@@ -1,7 +1,15 @@
 package com.cloudpulse.music.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +88,7 @@ import com.cloudpulse.music.ui.components.ThinNeteaseProgressBar
 import com.cloudpulse.music.ui.components.formatDurationMs
 import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.theme.FluidColors
+import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -87,6 +96,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 private enum class PlayerSheetModal { NONE, SIMILAR, COMMENTS, QUEUE, QUALITY, MORE }
+
+private data class PlayerSurfacePalette(
+    val isDark: Boolean,
+    val fg: Color,
+    val fgSecondary: Color,
+    val fgMuted: Color,
+    val iconTint: Color,
+    val glassTint: Color,
+    val pillBg: Color,
+    val ringColor: Color,
+    val primaryBtnBg: Color,
+    val primaryBtnFg: Color,
+    val sheetBg: Color,
+    val sheetTileBg: Color,
+    val sheetCardBg: Color,
+    val accentCyan: Color
+)
 
 /**
  * 「心动」独立整页（导航栏第一个 Tab）：
@@ -105,11 +131,15 @@ fun HeartTabScreen(
     repository: MusicRepository,
     preferences: UserPreferences,
     playerController: PlayerController,
-    onToggleLike: (Long) -> Unit
+    isVisible: Boolean = true,
+    onToggleLike: (Long) -> Unit,
+    onOpenTrackArtist: (Track) -> Unit = {},
+    onCollectToPlaylist: (Track) -> Unit = {}
 ) {
     // 不在切回心动 Tab 时强行打断正在播放的普通歌单；首次启动自动播由 CloudPulseRoot 在登录态就绪后统一触发
     UnifiedNeteasePlayerView(
         isHeartTabPage = true,
+        isVisible = isVisible,
         externalBackdrop = backdrop,
         playerState = playerState,
         fluidColors = fluidColors,
@@ -122,7 +152,9 @@ fun HeartTabScreen(
         preferences = preferences,
         playerController = playerController,
         onCollapse = {},
-        onToggleLike = { playerState.currentTrack?.let { onToggleLike(it.id) } }
+        onToggleLike = { playerState.currentTrack?.let { onToggleLike(it.id) } },
+        onOpenTrackArtist = onOpenTrackArtist,
+        onCollectToPlaylist = onCollectToPlaylist
     )
 }
 
@@ -142,13 +174,24 @@ fun FullPlayerScreen(
     preferences: UserPreferences,
     playerController: PlayerController,
     onCollapse: () -> Unit,
-    onToggleLike: () -> Unit
+    onToggleLike: () -> Unit,
+    onOpenTrackArtist: (Track) -> Unit = {},
+    onCollectToPlaylist: (Track) -> Unit = {}
 ) {
     val playerBackdrop = rememberLayerBackdrop {
         drawRect(Color(0xFF0A0C12))
         drawContent()
     }
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // 彻底拦截全屏播放页空白处的点击，防止穿透到底层发现页/歌单列表导致误切歌
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
         Box(
             modifier = Modifier
                 .layerBackdrop(playerBackdrop)
@@ -164,6 +207,7 @@ fun FullPlayerScreen(
 
         UnifiedNeteasePlayerView(
             isHeartTabPage = false,
+            isVisible = true,
             externalBackdrop = playerBackdrop,
             playerState = playerState,
             fluidColors = fluidColors,
@@ -176,7 +220,9 @@ fun FullPlayerScreen(
             preferences = preferences,
             playerController = playerController,
             onCollapse = onCollapse,
-            onToggleLike = onToggleLike
+            onToggleLike = onToggleLike,
+            onOpenTrackArtist = onOpenTrackArtist,
+            onCollectToPlaylist = onCollectToPlaylist
         )
     }
 }
@@ -185,6 +231,7 @@ fun FullPlayerScreen(
 @Composable
 private fun UnifiedNeteasePlayerView(
     isHeartTabPage: Boolean,
+    isVisible: Boolean,
     externalBackdrop: Backdrop,
     playerState: PlayerUiState,
     fluidColors: FluidColors,
@@ -197,8 +244,48 @@ private fun UnifiedNeteasePlayerView(
     preferences: UserPreferences,
     playerController: PlayerController,
     onCollapse: () -> Unit,
-    onToggleLike: () -> Unit
+    onToggleLike: () -> Unit,
+    onOpenTrackArtist: (Track) -> Unit,
+    onCollectToPlaylist: (Track) -> Unit
 ) {
+    val colors = LocalCloudPulseColors.current
+    val isDarkSurface = !isHeartTabPage || colors.isDark
+    val palette = if (isDarkSurface) {
+        PlayerSurfacePalette(
+            isDark = true,
+            fg = Color.White,
+            fgSecondary = Color.White.copy(alpha = 0.65f),
+            fgMuted = Color.White.copy(alpha = 0.50f),
+            iconTint = Color(0xFFE4E4EC),
+            glassTint = Color(0x28FFFFFF),
+            pillBg = Color.White.copy(alpha = 0.16f),
+            ringColor = Color.White.copy(alpha = 0.12f),
+            primaryBtnBg = Color.White,
+            primaryBtnFg = Color.Black,
+            sheetBg = Color(0xF2141722),
+            sheetTileBg = Color.White.copy(alpha = 0.10f),
+            sheetCardBg = Color.White.copy(alpha = 0.07f),
+            accentCyan = Color(0xFF38BDF8)
+        )
+    } else {
+        PlayerSurfacePalette(
+            isDark = false,
+            fg = colors.fg,
+            fgSecondary = colors.fgSecondary,
+            fgMuted = colors.fgMuted,
+            iconTint = colors.fg,
+            glassTint = colors.glassSurfaceTint,
+            pillBg = colors.fg.copy(alpha = 0.10f),
+            ringColor = colors.fg.copy(alpha = 0.14f),
+            primaryBtnBg = colors.primaryBtnBg,
+            primaryBtnFg = colors.primaryBtnFg,
+            sheetBg = Color(0xF5F5F7FC),
+            sheetTileBg = colors.fg.copy(alpha = 0.07f),
+            sheetCardBg = colors.fg.copy(alpha = 0.05f),
+            accentCyan = Color(0xFF0284C7)
+        )
+    }
+
     val scope = rememberCoroutineScope()
     val track = playerState.currentTrack
     var lyricsMode by remember { mutableStateOf(false) }
@@ -221,16 +308,18 @@ private fun UnifiedNeteasePlayerView(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 心动独立页自身渲染深色氛围底，确保无论全局浅色还是深色主题都呈现纯净网易云沉浸感
-        if (isHeartTabPage) {
-            FluidMeshBackground(
-                fluidColors = fluidColors,
-                scrimColor = Color(0x6608090F),
-                baseBackground = Color(0xFF0A0C12),
-                blobAlpha = 0.85f
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // 彻底拦截全屏播放页空白处的点击，防止穿透到底层发现页/歌单列表导致误切歌
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
             )
-        }
+    ) {
+        // 心动页直接复用 CloudPulseRoot 的全局专辑封面流体背景与 bgBackdrop，
+        // 确保四个主模块背景完全一致且液态玻璃按钮采样精准不泛白。
 
         Column(
             modifier = Modifier
@@ -238,8 +327,6 @@ private fun UnifiedNeteasePlayerView(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(
-                    start = 24.dp,
-                    end = 24.dp,
                     top = 10.dp,
                     bottom = if (isHeartTabPage) 92.dp else 18.dp
                 )
@@ -247,7 +334,9 @@ private fun UnifiedNeteasePlayerView(
             // 1. 顶部栏
             if (isHeartTabPage) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -265,7 +354,7 @@ private fun UnifiedNeteasePlayerView(
                             ) {
                                 Text(
                                     text = mode.label,
-                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.55f),
+                                    color = if (selected) palette.fg else palette.fgMuted,
                                     fontSize = 16.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 )
@@ -275,7 +364,7 @@ private fun UnifiedNeteasePlayerView(
                                         .width(if (selected) 20.dp else 0.dp)
                                         .height(2.5.dp)
                                         .clip(CircleShape)
-                                        .background(Color.White)
+                                        .background(palette.fg)
                                 )
                             }
                         }
@@ -284,7 +373,7 @@ private fun UnifiedNeteasePlayerView(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .liquidGlass(externalBackdrop, CircleShape, Color(0x28FFFFFF), 16f, 16f, 32f)
+                            .liquidGlass(externalBackdrop, CircleShape, palette.glassTint, 16f, 16f, 32f)
                             .clip(CircleShape)
                             .clickable {
                                 playerController.startInfiniteHeartStream(
@@ -297,32 +386,44 @@ private fun UnifiedNeteasePlayerView(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "换一批",
-                            tint = Color.White,
+                            tint = palette.fg,
                             modifier = Modifier.size(19.dp)
                         )
                     }
                 }
             } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .liquidGlass(externalBackdrop, CircleShape, Color(0x28FFFFFF), 16f, 16f, 32f)
+                            .liquidGlass(externalBackdrop, CircleShape, palette.glassTint, 16f, 16f, 32f)
                             .clip(CircleShape)
                             .clickable(onClick = onCollapse),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.KeyboardArrowDown, "收起", tint = Color.White, modifier = Modifier.size(23.dp))
+                        Icon(Icons.Rounded.KeyboardArrowDown, "收起", tint = palette.fg, modifier = Modifier.size(23.dp))
                     }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { if (track != null) lyricsMode = !lyricsMode }
+                            )
+                    ) {
                         Text(
                             text = playerState.sourceLabel,
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = palette.fg.copy(alpha = 0.85f),
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -330,7 +431,7 @@ private fun UnifiedNeteasePlayerView(
                         )
                         Text(
                             text = if (lyricsMode) "点击返回封面" else "点击封面看歌词",
-                            color = Color.White.copy(alpha = 0.45f),
+                            color = palette.fgMuted,
                             fontSize = 10.sp
                         )
                     }
@@ -338,21 +439,33 @@ private fun UnifiedNeteasePlayerView(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .liquidGlass(externalBackdrop, CircleShape, Color(0x28FFFFFF), 16f, 16f, 32f)
+                            .liquidGlass(externalBackdrop, CircleShape, palette.glassTint, 16f, 16f, 32f)
                             .clip(CircleShape)
                             .clickable { activeModal = PlayerSheetModal.SIMILAR },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, "相似歌曲", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.AutoAwesome, "相似歌曲", tint = palette.fg, modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
-            // 2. 中央旋转圆形封面 / 沉浸双语歌词
+            // 2. 中央旋转圆形封面 / 沉浸双语歌词（点赞与评论所在行往上的全宽区域，点任意空白/封面均可淡出切换）
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .then(
+                        if (track != null && !lyricsMode) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { lyricsMode = true }
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (track == null) {
@@ -361,18 +474,18 @@ private fun UnifiedNeteasePlayerView(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         if (playerState.isLoadingHeartStream) {
-                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
-                            Text("正在为你匹配心动曲目…", color = Color.White.copy(0.75f), fontSize = 13.5.sp)
+                            CircularProgressIndicator(color = palette.fg, strokeWidth = 2.5.dp)
+                            Text("正在为你匹配心动曲目…", color = palette.fgSecondary, fontSize = 13.5.sp)
                         } else {
-                            Text("点击下方按钮开启心动无限推歌", color = Color.White.copy(0.72f), fontSize = 14.sp)
+                            Text("点击下方按钮开启心动无限推歌", color = palette.fgSecondary, fontSize = 14.sp)
                             Text(
                                 text = "开始推歌",
-                                color = Color.Black,
+                                color = palette.primaryBtnFg,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(Color.White)
+                                    .background(palette.primaryBtnBg)
                                     .clickable {
                                         playerController.startInfiniteHeartStream(playerState.heartSubMode, true)
                                     }
@@ -380,103 +493,145 @@ private fun UnifiedNeteasePlayerView(
                             )
                         }
                     }
-                } else if (!lyricsMode) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        SpinningVinylCover(
-                            coverUrl = track.coverUrl,
-                            title = track.title,
-                            isPlaying = playerState.isPlaying,
-                            size = if (isHeartTabPage) 248.dp else 264.dp,
-                            onClick = { lyricsMode = true }
-                        )
-                        Spacer(Modifier.height(22.dp))
-                        val previewLine = playerState.lyrics.getOrNull(activeLyricIndex)?.text.orEmpty()
-                        if (previewLine.isNotBlank()) {
-                            Text(
-                                text = previewLine,
-                                color = Color.White.copy(alpha = 0.68f),
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { lyricsMode = true }
-                            )
-                        }
-                    }
                 } else {
-                    Column(modifier = Modifier.fillMaxSize().padding(top = 12.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { lyricsMode = false }
-                                .padding(bottom = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = track.coverUrl,
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(42.dp).clip(CircleShape)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(track.title, color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(track.artist, color = Color.White.copy(0.65f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    AnimatedContent(
+                        targetState = lyricsMode,
+                        transitionSpec = {
+                            if (targetState) {
+                                // 封面淡出微缩 → 歌词柔和淡入
+                                fadeIn(animationSpec = tween(durationMillis = 280, delayMillis = 60)) togetherWith
+                                    (fadeOut(animationSpec = tween(durationMillis = 240)) +
+                                        scaleOut(targetScale = 0.94f, animationSpec = tween(durationMillis = 240)))
+                            } else {
+                                // 歌词柔和淡出 → 封面淡入展开
+                                (fadeIn(animationSpec = tween(durationMillis = 280, delayMillis = 40)) +
+                                    scaleIn(initialScale = 0.94f, animationSpec = tween(durationMillis = 280))) togetherWith
+                                    fadeOut(animationSpec = tween(durationMillis = 220))
                             }
-                            Text(
-                                text = "译",
-                                color = if (showTranslation) Color.Black else Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (showTranslation) Color.White else Color.White.copy(0.18f))
-                                    .clickable { scope.launch { preferences.setShowLyricTranslation(!showTranslation) } }
-                                    .padding(horizontal = 11.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        if (playerState.lyrics.isEmpty()) {
-                            Box(Modifier.fillMaxSize().clickable { lyricsMode = false }, contentAlignment = Alignment.Center) {
-                                Text("纯音乐或暂无歌词（点击返回封面）", color = Color.White.copy(0.6f), fontSize = 14.sp)
-                            }
-                        } else {
-                            LazyColumn(
-                                state = lyricsListState,
-                                contentPadding = PaddingValues(vertical = 24.dp),
-                                verticalArrangement = Arrangement.spacedBy(20.dp),
+                        },
+                        label = "coverLyricsFade",
+                        modifier = Modifier.fillMaxSize()
+                    ) { showLyrics ->
+                        if (!showLyrics) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                itemsIndexed(playerState.lyrics) { idx, line ->
-                                    val isActive = idx == activeLyricIndex
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { playerController.seekTo(line.timeMs) }
-                                            .padding(vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = line.text,
-                                            color = if (isActive) Color.White else Color.White.copy(0.42f),
-                                            fontSize = if (isActive) 22.sp else 18.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            lineHeight = 29.sp
+                                SpinningVinylCover(
+                                    coverUrl = track.coverUrl,
+                                    title = track.title,
+                                    isPlaying = playerState.isPlaying && isVisible,
+                                    size = if (isHeartTabPage) 248.dp else 264.dp,
+                                    ringColor = palette.ringColor,
+                                    onClick = { lyricsMode = true }
+                                )
+                                Spacer(Modifier.height(22.dp))
+                                val previewLine = playerState.lyrics.getOrNull(activeLyricIndex)?.text.orEmpty()
+                                if (previewLine.isNotBlank()) {
+                                    Text(
+                                        text = previewLine,
+                                        color = palette.fgSecondary,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = 12.dp)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { lyricsMode = false }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { lyricsMode = false }
                                         )
-                                        if (showTranslation && !line.translation.isNullOrBlank()) {
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                text = line.translation,
-                                                color = if (isActive) Color.White.copy(0.84f) else Color.White.copy(0.34f),
-                                                fontSize = 13.5.sp,
-                                                lineHeight = 19.sp
-                                            )
+                                        .padding(bottom = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AsyncImage(
+                                        model = track.coverUrl,
+                                        contentDescription = track.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(42.dp).clip(CircleShape)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(track.title, color = palette.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(track.artist, color = palette.fgSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text(
+                                        text = "译",
+                                        color = if (showTranslation) palette.primaryBtnFg else palette.fg,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (showTranslation) palette.primaryBtnBg else palette.pillBg)
+                                            .clickable { scope.launch { preferences.setShowLyricTranslation(!showTranslation) } }
+                                            .padding(horizontal = 11.dp, vertical = 4.dp)
+                                    )
+                                }
+
+                                if (playerState.lyrics.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                onClick = { lyricsMode = false }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("纯音乐或暂无歌词（点击返回封面）", color = palette.fgSecondary, fontSize = 14.sp)
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        state = lyricsListState,
+                                        contentPadding = PaddingValues(vertical = 24.dp),
+                                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        itemsIndexed(playerState.lyrics) { idx, line ->
+                                            val isActive = idx == activeLyricIndex
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { playerController.seekTo(line.timeMs) }
+                                                    .padding(vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = line.text,
+                                                    color = if (isActive) palette.fg else palette.fg.copy(alpha = 0.42f),
+                                                    fontSize = if (isActive) 22.sp else 18.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    lineHeight = 29.sp
+                                                )
+                                                if (showTranslation && !line.translation.isNullOrBlank()) {
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text(
+                                                        text = line.translation,
+                                                        color = if (isActive) palette.fg.copy(alpha = 0.84f) else palette.fg.copy(alpha = 0.34f),
+                                                        fontSize = 13.5.sp,
+                                                        lineHeight = 19.sp
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -486,8 +641,13 @@ private fun UnifiedNeteasePlayerView(
                 }
             }
 
-            // 3. 网易云经典信息行：歌名/VIP/歌手 | 缺口红心(收藏数) + 缺口评论(评论数) + 更多 ⋮
+            // 3. 网易云经典信息行 + 进度条 + 五键主控
             if (track != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -497,7 +657,7 @@ private fun UnifiedNeteasePlayerView(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = track.title,
-                                color = Color.White,
+                                color = palette.fg,
                                 fontSize = 21.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -508,24 +668,39 @@ private fun UnifiedNeteasePlayerView(
                                 Spacer(Modifier.width(7.dp))
                                 Text(
                                     text = if (playerState.isTrial) "试听" else "VIP",
-                                    color = Color.White.copy(alpha = 0.85f),
+                                    color = palette.fg.copy(alpha = 0.85f),
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(Color.White.copy(alpha = 0.16f))
+                                        .background(palette.pillBg)
                                         .padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
                             }
                         }
                         Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = track.artist,
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 13.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onOpenTrackArtist(track) }
+                                )
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = track.artist,
+                                color = palette.fgSecondary,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text("›", color = palette.fgMuted, fontSize = 14.sp)
+                        }
                     }
 
                     Spacer(Modifier.width(8.dp))
@@ -537,10 +712,12 @@ private fun UnifiedNeteasePlayerView(
                         EmbeddedHeartCountIcon(
                             liked = isLiked,
                             countText = playerState.redCountLabel,
+                            tint = palette.iconTint,
                             onClick = onToggleLike
                         )
                         EmbeddedCommentCountIcon(
                             countText = playerState.commentCountLabel,
+                            tint = palette.iconTint,
                             onClick = { activeModal = PlayerSheetModal.COMMENTS }
                         )
                         IconButton(
@@ -550,7 +727,7 @@ private fun UnifiedNeteasePlayerView(
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
                                 contentDescription = "更多",
-                                tint = Color(0xFFE4E4EC),
+                                tint = palette.iconTint,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -564,6 +741,7 @@ private fun UnifiedNeteasePlayerView(
                     positionFlow = playerController.positionMs,
                     durationMs = playerState.durationMs,
                     qualityLabel = audioQuality.label,
+                    fgColor = palette.fg,
                     onSeek = { playerController.seekTo(it) },
                     onQualityClick = { activeModal = PlayerSheetModal.QUALITY }
                 )
@@ -583,7 +761,7 @@ private fun UnifiedNeteasePlayerView(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "不喜欢并跳过",
-                                tint = Color.White.copy(0.62f),
+                                tint = palette.fgSecondary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -598,14 +776,14 @@ private fun UnifiedNeteasePlayerView(
                             Icon(
                                 imageVector = modeIcon,
                                 contentDescription = "播放模式",
-                                tint = Color.White.copy(0.8f),
+                                tint = palette.fg.copy(alpha = 0.8f),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
                     }
 
                     IconButton(onClick = { playerController.playPrev() }, modifier = Modifier.size(52.dp)) {
-                        RoundedSkipPreviousIcon(tint = Color.White, size = 32.dp)
+                        RoundedSkipPreviousIcon(tint = palette.fg, size = 32.dp)
                     }
 
                     Box(
@@ -616,26 +794,27 @@ private fun UnifiedNeteasePlayerView(
                         contentAlignment = Alignment.Center
                     ) {
                         if (playerState.isBuffering) {
-                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                            CircularProgressIndicator(color = palette.fg, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
                         } else if (playerState.isPlaying) {
-                            RoundedPauseIcon(tint = Color.White, size = 44.dp)
+                            RoundedPauseIcon(tint = palette.fg, size = 44.dp)
                         } else {
-                            RoundedPlayIcon(tint = Color.White, size = 44.dp)
+                            RoundedPlayIcon(tint = palette.fg, size = 44.dp)
                         }
                     }
 
                     IconButton(onClick = { playerController.playNext() }, modifier = Modifier.size(52.dp)) {
-                        RoundedSkipNextIcon(tint = Color.White, size = 32.dp)
+                        RoundedSkipNextIcon(tint = palette.fg, size = 32.dp)
                     }
 
                     IconButton(onClick = { activeModal = PlayerSheetModal.QUEUE }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
                             contentDescription = "播放队列",
-                            tint = Color.White.copy(0.82f),
+                            tint = palette.fg.copy(alpha = 0.82f),
                             modifier = Modifier.size(24.dp)
                         )
                     }
+                }
                 }
             }
         }
@@ -646,8 +825,8 @@ private fun UnifiedNeteasePlayerView(
         ModalBottomSheet(
             onDismissRequest = { activeModal = PlayerSheetModal.NONE },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Color(0xF2141722),
-            contentColor = Color.White
+            containerColor = palette.sheetBg,
+            contentColor = palette.fg
         ) {
             when (activeModal) {
                 PlayerSheetModal.MORE -> Column(
@@ -659,7 +838,7 @@ private fun UnifiedNeteasePlayerView(
                 ) {
                     Text("${track.title} · ${track.artist}", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        MoreSheetTile("✦ 相似歌曲接力", Modifier.weight(1f)) {
+                        MoreSheetTile("✦ 相似歌曲接力", palette, Modifier.weight(1f)) {
                             activeModal = PlayerSheetModal.SIMILAR
                         }
                         MoreSheetTile(
@@ -668,6 +847,7 @@ private fun UnifiedNeteasePlayerView(
                                 isDownloaded -> "✓ 已离线保存"
                                 else -> "↓ 离线下载 (${audioQuality.label})"
                             },
+                            palette,
                             Modifier.weight(1f)
                         ) {
                             if (isDownloaded) {
@@ -684,12 +864,22 @@ private fun UnifiedNeteasePlayerView(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        MoreSheetTile("♫ 切换音质 (${audioQuality.label})", Modifier.weight(1f)) {
+                        MoreSheetTile("♫ 切换音质 (${audioQuality.label})", palette, Modifier.weight(1f)) {
                             activeModal = PlayerSheetModal.QUALITY
                         }
-                        MoreSheetTile(if (lyricsMode) "切换为唱片封面" else "切换为双语歌词", Modifier.weight(1f)) {
+                        MoreSheetTile(if (lyricsMode) "切换为唱片封面" else "切换为双语歌词", palette, Modifier.weight(1f)) {
                             lyricsMode = !lyricsMode
                             activeModal = PlayerSheetModal.NONE
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        MoreSheetTile("＋ 收藏到歌单", palette, Modifier.weight(1f)) {
+                            activeModal = PlayerSheetModal.NONE
+                            onCollectToPlaylist(track)
+                        }
+                        MoreSheetTile("查看歌手", palette, Modifier.weight(1f)) {
+                            activeModal = PlayerSheetModal.NONE
+                            onOpenTrackArtist(track)
                         }
                     }
                 }
@@ -697,6 +887,7 @@ private fun UnifiedNeteasePlayerView(
                 PlayerSheetModal.SIMILAR -> SimilarSongsSheetContent(
                     baseTrack = track,
                     repository = repository,
+                    palette = palette,
                     onPlaySingle = { t ->
                         playerController.playSingleTrack(t, "相似歌曲 · ${track.title}")
                         activeModal = PlayerSheetModal.NONE
@@ -710,17 +901,20 @@ private fun UnifiedNeteasePlayerView(
 
                 PlayerSheetModal.COMMENTS -> CommentsSheetContent(
                     track = track,
-                    repository = repository
+                    repository = repository,
+                    palette = palette
                 )
 
                 PlayerSheetModal.QUEUE -> QueueSheetContent(
                     playerState = playerState,
+                    palette = palette,
                     onPlayIndex = { idx -> playerController.playAtIndex(idx) },
                     onCycleMode = { playerController.cyclePlayMode() }
                 )
 
                 PlayerSheetModal.QUALITY -> QualitySheetContent(
                     current = audioQuality,
+                    palette = palette,
                     onSelect = { q ->
                         scope.launch { preferences.setAudioQuality(q) }
                         playerController.reloadCurrentForQuality(q)
@@ -736,16 +930,21 @@ private fun UnifiedNeteasePlayerView(
 }
 
 @Composable
-private fun MoreSheetTile(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun MoreSheetTile(
+    label: String,
+    palette: PlayerSurfacePalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.10f))
+            .background(palette.sheetTileBg)
             .clickable(onClick = onClick)
             .padding(vertical = 14.dp, horizontal = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = palette.fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -753,6 +952,7 @@ private fun MoreSheetTile(label: String, modifier: Modifier = Modifier, onClick:
 private fun SimilarSongsSheetContent(
     baseTrack: Track,
     repository: MusicRepository,
+    palette: PlayerSurfacePalette,
     onPlaySingle: (Track) -> Unit,
     onEnqueueNext: (Track) -> Unit,
     onRelayAll: (List<Track>) -> Unit
@@ -780,17 +980,17 @@ private fun SimilarSongsSheetContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("相似歌曲推荐", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text("基于「${baseTrack.title}」由网易云匹配", color = Color.White.copy(0.6f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("基于「${baseTrack.title}」由网易云匹配", color = palette.fgSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (sims.isNotEmpty()) {
                 Text(
                     text = "一键接力播放",
-                    color = Color.Black,
+                    color = palette.primaryBtnFg,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(palette.primaryBtnBg)
                         .clickable { onRelayAll(sims) }
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                 )
@@ -799,10 +999,10 @@ private fun SimilarSongsSheetContent(
 
         if (loading) {
             Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(color = palette.fg, strokeWidth = 2.dp)
             }
         } else if (sims.isEmpty()) {
-            Text("暂无相似歌曲推荐", color = Color.White.copy(0.6f), modifier = Modifier.padding(vertical = 24.dp))
+            Text("暂无相似歌曲推荐", color = palette.fgSecondary, modifier = Modifier.padding(vertical = 24.dp))
         } else {
             LazyColumn(
                 modifier = Modifier.height(340.dp),
@@ -813,7 +1013,7 @@ private fun SimilarSongsSheetContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.07f))
+                            .background(palette.sheetCardBg)
                             .clickable { onPlaySingle(s) }
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -826,16 +1026,16 @@ private fun SimilarSongsSheetContent(
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(s.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(s.artist, color = Color.White.copy(0.6f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s.title, color = palette.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s.artist, color = palette.fgSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Text(
                             text = "+ 下一首",
-                            color = Color.White,
+                            color = palette.fg,
                             fontSize = 11.sp,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
+                                .background(palette.pillBg)
                                 .clickable { onEnqueueNext(s) }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         )
@@ -847,7 +1047,11 @@ private fun SimilarSongsSheetContent(
 }
 
 @Composable
-private fun CommentsSheetContent(track: Track, repository: MusicRepository) {
+private fun CommentsSheetContent(
+    track: Track,
+    repository: MusicRepository,
+    palette: PlayerSurfacePalette
+) {
     var comments by remember { mutableStateOf<List<SongComment>>(emptyList()) }
     var total by remember { mutableStateOf(0L) }
     var loading by remember { mutableStateOf(true) }
@@ -870,7 +1074,7 @@ private fun CommentsSheetContent(track: Track, repository: MusicRepository) {
         Text("网易云热评 · $total 条", fontSize = 17.sp, fontWeight = FontWeight.Bold)
         if (loading) {
             Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                CircularProgressIndicator(color = palette.fg, strokeWidth = 2.dp)
             }
         } else {
             LazyColumn(
@@ -882,7 +1086,7 @@ private fun CommentsSheetContent(track: Track, repository: MusicRepository) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.07f))
+                            .background(palette.sheetCardBg)
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -892,17 +1096,17 @@ private fun CommentsSheetContent(track: Track, repository: MusicRepository) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(c.userName, color = Color.White.copy(0.92f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(c.userName, color = palette.fg.copy(alpha = 0.92f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                 if (c.isHot) {
                                     Spacer(Modifier.width(6.dp))
                                     Text("热评", color = Color(0xFFFA3240), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Text("♥ ${c.likedCount}", color = Color.White.copy(0.55f), fontSize = 11.sp)
+                            Text("♥ ${c.likedCount}", color = palette.fgMuted, fontSize = 11.sp)
                         }
-                        Text(c.content, color = Color.White.copy(0.88f), fontSize = 13.sp, lineHeight = 19.sp)
+                        Text(c.content, color = palette.fg.copy(alpha = 0.88f), fontSize = 13.sp, lineHeight = 19.sp)
                         if (c.timeStr.isNotBlank()) {
-                            Text(c.timeStr, color = Color.White.copy(0.42f), fontSize = 10.5.sp)
+                            Text(c.timeStr, color = palette.fgMuted, fontSize = 10.5.sp)
                         }
                     }
                 }
@@ -914,6 +1118,7 @@ private fun CommentsSheetContent(track: Track, repository: MusicRepository) {
 @Composable
 private fun QueueSheetContent(
     playerState: PlayerUiState,
+    palette: PlayerSurfacePalette,
     onPlayIndex: (Int) -> Unit,
     onCycleMode: () -> Unit
 ) {
@@ -932,11 +1137,11 @@ private fun QueueSheetContent(
             Text("播放队列 (${playerState.queue.size})", fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text(
                 text = "模式：${playerState.playMode.label}",
-                color = Color.White,
+                color = palette.fg,
                 fontSize = 12.sp,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f))
+                    .background(palette.pillBg)
                     .clickable(onClick = onCycleMode)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             )
@@ -948,7 +1153,7 @@ private fun QueueSheetContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (active) Color.White.copy(alpha = 0.15f) else Color.Transparent)
+                        .background(if (active) palette.pillBg else Color.Transparent)
                         .clickable { onPlayIndex(idx) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -956,14 +1161,14 @@ private fun QueueSheetContent(
                 ) {
                     Text(
                         text = "${t.title} - ${t.artist}",
-                        color = if (active) Color(0xFF38BDF8) else Color.White.copy(0.88f),
+                        color = if (active) palette.accentCyan else palette.fg.copy(alpha = 0.88f),
                         fontSize = 13.5.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (active) Text("播放中", color = Color(0xFF38BDF8), fontSize = 11.sp)
+                    if (active) Text("播放中", color = palette.accentCyan, fontSize = 11.sp)
                 }
             }
         }
@@ -973,6 +1178,7 @@ private fun QueueSheetContent(
 @Composable
 private fun QualitySheetContent(
     current: AudioQuality,
+    palette: PlayerSurfacePalette,
     onSelect: (AudioQuality) -> Unit
 ) {
     Column(
@@ -989,17 +1195,17 @@ private fun QualitySheetContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
+                    .background(if (selected) palette.pillBg else palette.sheetCardBg)
                     .clickable { onSelect(q) }
                     .padding(14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text(q.label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text(q.desc, color = Color.White.copy(0.6f), fontSize = 12.sp)
+                    Text(q.label, color = palette.fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(q.desc, color = palette.fgSecondary, fontSize = 12.sp)
                 }
-                if (selected) Text("✓", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (selected) Text("✓", color = palette.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1013,6 +1219,7 @@ private fun PlayerProgressSection(
     positionFlow: StateFlow<Long>,
     durationMs: Long,
     qualityLabel: String,
+    fgColor: Color,
     onSeek: (Long) -> Unit,
     onQualityClick: () -> Unit
 ) {
@@ -1021,6 +1228,7 @@ private fun PlayerProgressSection(
     val progress = (positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     ThinNeteaseProgressBar(
         progress = progress,
+        tint = fgColor,
         onSeekFraction = { frac -> onSeek((frac * duration).toLong()) }
     )
     Row(
@@ -1028,16 +1236,16 @@ private fun PlayerProgressSection(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(formatDurationMs(positionMs), color = Color.White.copy(0.55f), fontSize = 11.sp)
+        Text(formatDurationMs(positionMs), color = fgColor.copy(alpha = 0.55f), fontSize = 11.sp)
         Text(
             text = "${qualityLabel}音质 · 点击切换",
-            color = Color.White.copy(0.65f),
+            color = fgColor.copy(alpha = 0.65f),
             fontSize = 11.5.sp,
             modifier = Modifier
                 .clip(CircleShape)
                 .clickable(onClick = onQualityClick)
                 .padding(horizontal = 8.dp, vertical = 2.dp)
         )
-        Text(formatDurationMs(duration), color = Color.White.copy(0.55f), fontSize = 11.sp)
+        Text(formatDurationMs(duration), color = fgColor.copy(alpha = 0.55f), fontSize = 11.sp)
     }
 }

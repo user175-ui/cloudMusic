@@ -19,7 +19,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.palette.graphics.Palette
-import coil3.ImageLoader
+import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
@@ -64,16 +64,16 @@ private val DarkPulseColors = CloudPulseColors(
 
 private val LightPulseColors = CloudPulseColors(
     isDark = false,
-    background = Color(0xFFF2F4F9),
-    scrim = Color(0xB8F5F7FC),
+    background = Color(0xFFF3F5FA),
+    scrim = Color(0x3DF5F7FC),
     fg = Color(0xFF0F172A),
-    fgSecondary = Color(0xA60F172A),
-    fgMuted = Color(0x6B0F172A),
-    contentSurface = Color(0xA6FFFFFF),
-    contentActive = Color(0xE0FFFFFF),
-    hairline = Color(0x120F172A),
-    glassSurfaceTint = Color(0x66FFFFFF),
-    glassLensTint = Color(0xB3FFFFFF),
+    fgSecondary = Color(0xB30F172A),
+    fgMuted = Color(0x780F172A),
+    contentSurface = Color(0x88FFFFFF),
+    contentActive = Color(0xC8FFFFFF),
+    hairline = Color(0x180F172A),
+    glassSurfaceTint = Color(0x38FFFFFF),
+    glassLensTint = Color(0x78FFFFFF),
     primaryBtnBg = Color(0xFF111827),
     primaryBtnFg = Color(0xFFFFFFFF),
     accentRose = Color(0xFFE11D48)
@@ -100,7 +100,7 @@ fun rememberCoverFluidColors(coverUrl: String?): FluidColors {
         }
         val extracted = withContext(Dispatchers.IO) {
             try {
-                val loader = ImageLoader(context)
+                val loader = SingletonImageLoader.get(context)
                 val req = ImageRequest.Builder(context)
                     .data(coverUrl)
                     .allowHardware(false)

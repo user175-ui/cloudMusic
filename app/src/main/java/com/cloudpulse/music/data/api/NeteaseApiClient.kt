@@ -1,5 +1,9 @@
 package com.cloudpulse.music.data.api
 
+import com.cloudpulse.music.data.model.AlbumDetail
+import com.cloudpulse.music.data.model.AlbumSummary
+import com.cloudpulse.music.data.model.ArtistBrief
+import com.cloudpulse.music.data.model.ArtistDetail
 import com.cloudpulse.music.data.model.AudioQuality
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.LyricLine
@@ -17,6 +21,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -239,6 +244,101 @@ class NeteaseApiClient(
         return obj?.int("code") == 200
     }
 
+    /**
+     * 新建网易云歌单（支持公开 / 隐私）。
+     */
+    suspend fun createPlaylist(name: String, isPrivate: Boolean = false): Result<Playlist> {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("歌单名称不能为空"))
+        val payload = buildJsonObject {
+            put("name", trimmed)
+            put("privacy", if (isPrivate) 10 else 0)
+            put("type", "NORMAL")
+        }
+        val weResp = postWeApi("/weapi/playlist/create", payload)
+        val obj = if (weResp != null && weResp.int("code") == 200) {
+            weResp
+        } else {
+            postEApi("/api/playlist/create", payload) ?: weResp
+        } ?: return Result.failure(IllegalStateException("网络异常，请稍后重试"))
+
+        val code = obj.int("code", -1)
+        if (code != 200) {
+            val msg = obj.str("message") ?: obj.str("msg") ?: "创建失败（错误码 $code）"
+            return Result.failure(IllegalStateException(msg))
+        }
+        val p = obj["playlist"] as? JsonObject
+        val id = p?.long("id")?.takeIf { it > 0L } ?: obj.long("id")
+        val creator = p?.get("creator") as? JsonObject
+        val created = Playlist(
+            id = id,
+            name = p?.str("name")?.takeIf { it.isNotBlank() } ?: trimmed,
+            coverUrl = normalizeImageUrl(p?.str("coverImgUrl")),
+            creatorName = creator?.str("nickname").orEmpty(),
+            trackCount = p?.int("trackCount") ?: 0,
+            playCount = p?.long("playCount") ?: 0L,
+            isMine = true,
+            specialType = p?.int("specialType") ?: 0
+        )
+        return Result.success(created)
+    }
+
+    /**
+     * 向自建歌单添加或移除单曲。
+     */
+    suspend fun manipulatePlaylistTracks(playlistId: Long, trackId: Long, add: Boolean): Result<Unit> {
+        val payload = buildJsonObject {
+            put("op", if (add) "add" else "del")
+            put("pid", playlistId)
+            put("trackIds", "[$trackId]")
+            put("imme", "true")
+        }
+        val weResp = postWeApi("/weapi/playlist/manipulate/tracks", payload)
+        val obj = if (weResp != null && weResp.int("code") == 200) {
+            weResp
+        } else {
+            postEApi("/api/playlist/manipulate/tracks", payload) ?: weResp
+        } ?: return Result.failure(IllegalStateException("网络异常，请稍后重试"))
+
+        val outerCode = obj.int("code", -1)
+        val body = obj["body"] as? JsonObject
+        val code = body?.int("code", outerCode) ?: outerCode
+        return when (code) {
+            200 -> Result.success(Unit)
+            502 -> Result.failure(IllegalStateException("歌曲已在该歌单中"))
+            else -> {
+                val msg = body?.str("message")
+                    ?: obj.str("message")
+                    ?: obj.str("msg")
+                    ?: "操作失败（错误码 $code）"
+                Result.failure(IllegalStateException(msg))
+            }
+        }
+    }
+
+    /**
+     * 删除自建歌单。
+     */
+    suspend fun deletePlaylist(playlistId: Long): Result<Unit> {
+        val payload = buildJsonObject {
+            put("ids", "[$playlistId]")
+        }
+        val weResp = postWeApi("/weapi/playlist/remove", payload)
+        val obj = if (weResp != null && weResp.int("code") == 200) {
+            weResp
+        } else {
+            postEApi("/api/playlist/remove", payload) ?: weResp
+        } ?: return Result.failure(IllegalStateException("网络异常，请稍后重试"))
+
+        val code = obj.int("code", -1)
+        return if (code == 200) {
+            Result.success(Unit)
+        } else {
+            val msg = obj.str("message") ?: obj.str("msg") ?: "删除失败（错误码 $code）"
+            Result.failure(IllegalStateException(msg))
+        }
+    }
+
     // ==================== 心动模式、私人漫游与相似歌曲 ====================
 
     suspend fun getHeartModeTracks(songId: Long, likedPlaylistId: Long): List<Track> {
@@ -439,6 +539,130 @@ class NeteaseApiClient(
         }
     }
 
+    // ==================== 歌手搜索、主页、专辑与关注 ====================
+
+    suspend fun searchArtists(keyword: String, limit: Int = 20): List<ArtistBrief> {
+        val obj = postWeApi(
+            "/weapi/cloudsearch/get/web",
+            buildJsonObject {
+                put("s", keyword)
+                put("type", 100)
+                put("limit", limit)
+                put("offset", 0)
+                put("total", true)
+            }
+        ) ?: return emptyList()
+        val result = obj["result"] as? JsonObject ?: return emptyList()
+        val arr = result["artists"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonObject)?.let(::parseArtistBrief) }
+    }
+
+    suspend fun getArtistHome(artistId: Long): ArtistDetail? {
+        val obj = postWeApi("/weapi/v1/artist/$artistId", buildJsonObject {}) ?: return null
+        val artistObj = obj["artist"] as? JsonObject ?: return null
+        val brief = parseArtistBrief(artistObj) ?: return null
+        val hotSongs = (obj["hotSongs"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(::parseTrack) }
+            .orEmpty()
+        return ArtistDetail(
+            artist = brief,
+            briefDesc = artistObj.str("briefDesc").orEmpty(),
+            hotSongs = hotSongs,
+            followed = artistObj.bool("followed")
+        )
+    }
+
+    suspend fun getArtistSongs(
+        artistId: Long,
+        offset: Int = 0,
+        limit: Int = 50
+    ): Pair<List<Track>, Boolean> {
+        val obj = postWeApi(
+            "/weapi/v1/artist/songs",
+            buildJsonObject {
+                put("id", artistId)
+                put("private_cloud", "true")
+                put("work_type", 1)
+                put("order", "hot")
+                put("offset", offset)
+                put("limit", limit)
+            }
+        ) ?: return emptyList<Track>() to false
+        val songsArr = obj["songs"] as? JsonArray ?: return emptyList<Track>() to false
+        val parsed = songsArr.mapNotNull { (it as? JsonObject)?.let(::parseTrack) }
+        val more = obj.bool("more")
+        if (parsed.isEmpty()) return emptyList<Track>() to more
+        // 部分歌手全部歌曲接口返回的曲目缺少封面，若发现缺封面则按 ID 批量补全详情
+        val needHydrate = parsed.any { it.coverUrl.isBlank() }
+        if (!needHydrate) return parsed to more
+        val hydrated = getSongsDetail(parsed.map { it.id })
+        val result = if (hydrated.isNotEmpty()) hydrated else parsed
+        return result to more
+    }
+
+    suspend fun getArtistAlbums(
+        artistId: Long,
+        offset: Int = 0,
+        limit: Int = 30
+    ): Pair<List<AlbumSummary>, Boolean> {
+        val obj = postWeApi(
+            "/weapi/artist/albums/$artistId",
+            buildJsonObject {
+                put("limit", limit)
+                put("offset", offset)
+                put("total", true)
+            }
+        ) ?: return emptyList<AlbumSummary>() to false
+        val arr = obj["hotAlbums"] as? JsonArray ?: return emptyList<AlbumSummary>() to false
+        val list = arr.mapNotNull { (it as? JsonObject)?.let(::parseAlbumSummary) }
+        return list to obj.bool("more")
+    }
+
+    suspend fun getAlbumDetail(albumId: Long): AlbumDetail? {
+        val obj = postWeApi("/weapi/v1/album/$albumId", buildJsonObject {}) ?: return null
+        val albumObj = obj["album"] as? JsonObject ?: return null
+        val summary = parseAlbumSummary(albumObj) ?: return null
+        val songs = (obj["songs"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(::parseTrack) }
+            .orEmpty()
+        return AlbumDetail(
+            album = summary,
+            description = albumObj.str("description").orEmpty(),
+            tracks = songs
+        )
+    }
+
+    suspend fun getSubscribedArtistIds(): Set<Long> {
+        val obj = postWeApi(
+            "/weapi/artist/sublist",
+            buildJsonObject {
+                put("limit", 100)
+                put("offset", 0)
+                put("total", true)
+            }
+        ) ?: return emptySet()
+        val arr = obj["data"] as? JsonArray ?: return emptySet()
+        return arr.mapNotNull { (it as? JsonObject)?.long("id")?.takeIf { id -> id > 0L } }.toSet()
+    }
+
+    suspend fun setArtistSubscribed(artistId: Long, subscribe: Boolean): Result<Unit> {
+        val path = if (subscribe) "/weapi/artist/sub" else "/weapi/artist/unsub"
+        val obj = postWeApi(
+            path,
+            buildJsonObject {
+                put("artistId", artistId)
+                put("artistIds", "[$artistId]")
+            }
+        ) ?: return Result.failure(IllegalStateException("网络异常，请稍后重试"))
+        val code = obj.int("code", -1)
+        return if (code == 200) {
+            Result.success(Unit)
+        } else {
+            val msg = obj.str("message") ?: obj.str("msg") ?: "操作失败（错误码 $code）"
+            Result.failure(IllegalStateException(msg))
+        }
+    }
+
     // ==================== 底层加密请求 ====================
 
     private suspend fun postWeApi(path: String, data: JsonObject): JsonObject? = withContext(Dispatchers.IO) {
@@ -510,10 +734,14 @@ class NeteaseApiClient(
         if (id <= 0L) return null
         val title = obj.str("name").orEmpty()
         val artistsArr = (obj["ar"] as? JsonArray) ?: (obj["artists"] as? JsonArray)
-        val artists = artistsArr
-            ?.mapNotNull { (it as? JsonObject)?.str("name") }
-            ?.joinToString(" / ")
+        val artistBriefs = artistsArr
+            ?.mapNotNull { el ->
+                val a = el as? JsonObject ?: return@mapNotNull null
+                val name = a.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                ArtistBrief(id = a.long("id"), name = name)
+            }
             .orEmpty()
+        val artists = artistBriefs.joinToString(" / ") { it.name }
         val albumObj = (obj["al"] as? JsonObject) ?: (obj["album"] as? JsonObject)
         val albumName = albumObj?.str("name").orEmpty()
         val cover = normalizeImageUrl(albumObj?.str("picUrl"))
@@ -525,7 +753,50 @@ class NeteaseApiClient(
             album = albumName,
             coverUrl = cover,
             durationMs = duration,
-            fee = obj.int("fee")
+            fee = obj.int("fee"),
+            artists = artistBriefs
+        )
+    }
+
+    private fun parseArtistBrief(obj: JsonObject): ArtistBrief? {
+        val id = obj.long("id")
+        if (id <= 0L) return null
+        val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: return null
+        val aliasArr = (obj["alias"] as? JsonArray) ?: (obj["alia"] as? JsonArray)
+        val alias = aliasArr
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+            ?.joinToString(" / ")
+            .orEmpty()
+        val avatar = normalizeImageUrl(obj.str("img1v1Url")?.takeIf { it.isNotBlank() } ?: obj.str("picUrl"))
+        return ArtistBrief(
+            id = id,
+            name = name,
+            avatarUrl = avatar,
+            alias = alias,
+            musicSize = obj.int("musicSize"),
+            albumSize = obj.int("albumSize")
+        )
+    }
+
+    private fun parseAlbumSummary(obj: JsonObject): AlbumSummary? {
+        val id = obj.long("id")
+        if (id <= 0L) return null
+        val name = obj.str("name").orEmpty()
+        val artistObj = obj["artist"] as? JsonObject
+        val artistsArr = obj["artists"] as? JsonArray
+        val artistName = artistObj?.str("name")?.takeIf { it.isNotBlank() }
+            ?: artistsArr?.mapNotNull { (it as? JsonObject)?.str("name") }?.joinToString(" / ").orEmpty()
+        val artistId = artistObj?.long("id")?.takeIf { it > 0L }
+            ?: (artistsArr?.firstOrNull() as? JsonObject)?.long("id")
+            ?: 0L
+        return AlbumSummary(
+            id = id,
+            name = name,
+            coverUrl = normalizeImageUrl(obj.str("picUrl")),
+            artistName = artistName.ifBlank { "未知歌手" },
+            artistId = artistId,
+            publishTimeMs = obj.long("publishTime"),
+            size = obj.int("size")
         )
     }
 
@@ -556,4 +827,7 @@ class NeteaseApiClient(
 
     private fun JsonObject.long(key: String, default: Long = 0L): Long =
         (this[key] as? JsonPrimitive)?.longOrNull ?: default
+
+    private fun JsonObject.bool(key: String, default: Boolean = false): Boolean =
+        (this[key] as? JsonPrimitive)?.booleanOrNull ?: default
 }

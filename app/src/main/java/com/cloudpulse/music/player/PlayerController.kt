@@ -3,6 +3,7 @@ package com.cloudpulse.music.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -38,6 +39,7 @@ enum class HeartSubMode(val label: String) {
     PERSONAL_FM("私人漫游")
 }
 
+@Immutable
 data class PlayerUiState(
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,

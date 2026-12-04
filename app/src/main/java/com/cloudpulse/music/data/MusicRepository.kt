@@ -8,6 +8,10 @@ import com.cloudpulse.music.data.local.PageCacheStore
 import com.cloudpulse.music.data.local.RecentPlayEntity
 import com.cloudpulse.music.data.local.SearchHistoryEntity
 import com.cloudpulse.music.data.local.TrackDownloadManager
+import com.cloudpulse.music.data.model.AlbumDetail
+import com.cloudpulse.music.data.model.AlbumSummary
+import com.cloudpulse.music.data.model.ArtistBrief
+import com.cloudpulse.music.data.model.ArtistDetail
 import com.cloudpulse.music.data.model.AudioQuality
 import com.cloudpulse.music.data.model.DiscoverSnapshot
 import com.cloudpulse.music.data.model.HotSearchItem
@@ -53,6 +57,9 @@ class MusicRepository(
     private val _userPlaylists = MutableStateFlow<List<Playlist>>(emptyList())
     val userPlaylists: StateFlow<List<Playlist>> = _userPlaylists.asStateFlow()
 
+    private val _subscribedArtistIds = MutableStateFlow<Set<Long>>(emptySet())
+    val subscribedArtistIds: StateFlow<Set<Long>> = _subscribedArtistIds.asStateFlow()
+
     fun isLoggedIn(): Boolean = cookieJar.hasMusicU() && _userProfile.value != null
 
     private val totalListenSecondsFlow: Flow<Long> = dao.observeTotalListenSeconds()
@@ -86,6 +93,7 @@ class MusicRepository(
             _userProfile.value = null
             _likedTrackIds.value = emptySet()
             _userPlaylists.value = emptyList()
+            _subscribedArtistIds.value = emptySet()
             return null
         }
         val profile = api.getAccountProfile()
@@ -93,8 +101,17 @@ class MusicRepository(
         if (profile != null) {
             _likedTrackIds.value = api.getLikeList(profile.userId)
             _userPlaylists.value = api.getUserPlaylists(profile.userId)
+            _subscribedArtistIds.value = api.getSubscribedArtistIds()
         }
         return profile
+    }
+
+    suspend fun refreshUserPlaylists() {
+        val uid = _userProfile.value?.userId ?: return
+        val fresh = api.getUserPlaylists(uid)
+        if (fresh.isNotEmpty()) {
+            _userPlaylists.value = fresh
+        }
     }
 
     suspend fun createQrKey(): String? = api.createQrKey()
@@ -111,6 +128,7 @@ class MusicRepository(
         _userProfile.value = null
         _likedTrackIds.value = emptySet()
         _userPlaylists.value = emptyList()
+        _subscribedArtistIds.value = emptySet()
         pageCache.clearKeys(KEY_DISCOVER_USER)
         pageCache.clearPrefix("play_record_")
     }
@@ -207,6 +225,130 @@ class MusicRepository(
     suspend fun searchPlaylists(keyword: String): List<Playlist> {
         saveSearchHistory(keyword)
         return api.searchPlaylists(keyword)
+    }
+
+    suspend fun searchArtists(keyword: String, recordHistory: Boolean = false): List<ArtistBrief> {
+        if (recordHistory) saveSearchHistory(keyword)
+        return api.searchArtists(keyword)
+    }
+
+    // ==================== 歌单管理（新建 / 增删曲目 / 删除） ====================
+
+    suspend fun createPlaylist(name: String, isPrivate: Boolean = false): Result<Playlist> {
+        val res = api.createPlaylist(name, isPrivate)
+        res.onSuccess { created ->
+            val withCreator = if (created.creatorName.isBlank()) {
+                created.copy(creatorName = _userProfile.value?.nickname.orEmpty())
+            } else {
+                created
+            }
+            val current = _userPlaylists.value
+            if (current.none { it.id == withCreator.id }) {
+                val liked = current.firstOrNull { it.specialType == 5 }
+                _userPlaylists.value = if (liked != null) {
+                    listOf(liked, withCreator) + current.filterNot { it.id == liked.id }
+                } else {
+                    listOf(withCreator) + current
+                }
+            }
+            refreshUserPlaylists()
+        }
+        return res
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long): Result<Unit> {
+        val res = api.manipulatePlaylistTracks(playlistId, trackId, add = true)
+        res.onSuccess {
+            pageCache.clearKeys("playlist_$playlistId")
+            _userPlaylists.value = _userPlaylists.value.map {
+                if (it.id == playlistId) it.copy(trackCount = it.trackCount + 1) else it
+            }
+            refreshUserPlaylists()
+        }
+        return res
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long): Result<Unit> {
+        val res = api.manipulatePlaylistTracks(playlistId, trackId, add = false)
+        res.onSuccess {
+            pageCache.clearKeys("playlist_$playlistId")
+            _userPlaylists.value = _userPlaylists.value.map {
+                if (it.id == playlistId) it.copy(trackCount = (it.trackCount - 1).coerceAtLeast(0)) else it
+            }
+            refreshUserPlaylists()
+        }
+        return res
+    }
+
+    suspend fun deletePlaylist(playlistId: Long): Result<Unit> {
+        val res = api.deletePlaylist(playlistId)
+        res.onSuccess {
+            pageCache.clearKeys("playlist_$playlistId")
+            _userPlaylists.value = _userPlaylists.value.filterNot { it.id == playlistId }
+            refreshUserPlaylists()
+        }
+        return res
+    }
+
+    // ==================== 歌手主页、专辑详情与关注 ====================
+
+    suspend fun getArtistHome(artistId: Long): ArtistDetail? {
+        val detail = api.getArtistHome(artistId) ?: return null
+        if (detail.followed && !_subscribedArtistIds.value.contains(artistId)) {
+            _subscribedArtistIds.value = _subscribedArtistIds.value + artistId
+        }
+        return detail
+    }
+
+    suspend fun getArtistSongs(
+        artistId: Long,
+        offset: Int = 0,
+        limit: Int = 50
+    ): Pair<List<Track>, Boolean> = api.getArtistSongs(artistId, offset, limit)
+
+    suspend fun getArtistAlbums(
+        artistId: Long,
+        offset: Int = 0,
+        limit: Int = 30
+    ): Pair<List<AlbumSummary>, Boolean> = api.getArtistAlbums(artistId, offset, limit)
+
+    suspend fun getAlbumDetail(albumId: Long): AlbumDetail? = api.getAlbumDetail(albumId)
+
+    suspend fun toggleArtistSubscribe(artistId: Long): Result<Boolean> {
+        val currentlySub = _subscribedArtistIds.value.contains(artistId)
+        val targetSub = !currentlySub
+        val res = api.setArtistSubscribed(artistId, targetSub)
+        return res.map {
+            _subscribedArtistIds.value = if (targetSub) {
+                _subscribedArtistIds.value + artistId
+            } else {
+                _subscribedArtistIds.value - artistId
+            }
+            targetSub
+        }
+    }
+
+    /**
+     * 解析曲目关联的歌手列表：优先直接返回 Track 中精确保存的歌手 ID；
+     * 若旧缓存/离线下载缺少 ID，则按歌手名实时搜索兜底匹配。
+     */
+    suspend fun resolveArtistsForTrack(track: Track): List<ArtistBrief> {
+        val direct = track.artists.filter { it.id > 0L }
+        if (direct.isNotEmpty()) return direct
+        val names = track.artist
+            .split("/", "、")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "未知歌手" }
+        val resolved = mutableListOf<ArtistBrief>()
+        for (name in names) {
+            val found = api.searchArtists(name, limit = 5)
+                .firstOrNull { it.name.equals(name, ignoreCase = true) }
+                ?: api.searchArtists(name, limit = 3).firstOrNull()
+            if (found != null && resolved.none { it.id == found.id }) {
+                resolved += found
+            }
+        }
+        return resolved
     }
 
     suspend fun saveSearchHistory(keyword: String) {

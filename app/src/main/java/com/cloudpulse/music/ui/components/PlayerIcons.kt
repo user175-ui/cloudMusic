@@ -354,6 +354,7 @@ fun RoundedSkipNextIcon(
 fun ThinNeteaseProgressBar(
     progress: Float,
     onSeekFraction: (Float) -> Unit,
+    tint: Color = Color.White,
     modifier: Modifier = Modifier
 ) {
     var widthPx by remember { mutableFloatStateOf(1f) }
@@ -395,7 +396,7 @@ fun ThinNeteaseProgressBar(
             val radius = trackH / 2f
             // 底轨
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.22f),
+                color = tint.copy(alpha = 0.22f),
                 topLeft = Offset(0f, cy - radius),
                 size = Size(size.width, trackH),
                 cornerRadius = CornerRadius(radius, radius)
@@ -403,20 +404,20 @@ fun ThinNeteaseProgressBar(
             // 已播高亮轨
             val fillW = (size.width * displayFraction).coerceIn(0f, size.width)
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.92f),
+                color = tint.copy(alpha = 0.92f),
                 topLeft = Offset(0f, cy - radius),
                 size = Size(fillW, trackH),
                 cornerRadius = CornerRadius(radius, radius)
             )
-            // 发光小白圆点
+            // 发光小圆点
             val thumbR = if (dragging) 5.5.dp.toPx() else 4.2.dp.toPx()
             drawCircle(
-                color = Color.White.copy(alpha = 0.35f),
+                color = tint.copy(alpha = 0.30f),
                 radius = thumbR * 1.7f,
                 center = Offset(fillW, cy)
             )
             drawCircle(
-                color = Color.White,
+                color = tint,
                 radius = thumbR,
                 center = Offset(fillW, cy)
             )
@@ -433,6 +434,7 @@ fun SpinningVinylCover(
     title: String,
     isPlaying: Boolean,
     size: Dp = 258.dp,
+    ringColor: Color = Color.White.copy(alpha = 0.12f),
     onClick: () -> Unit
 ) {
     val rotation = remember { Animatable(0f) }
@@ -456,13 +458,13 @@ fun SpinningVinylCover(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.12f))
+            .background(ringColor)
             .clickable(onClick = onClick)
             .padding(6.dp),
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
-            model = coverUrl,
+            model = sizedImageUrl(coverUrl, 720),
             contentDescription = title,
             contentScale = ContentScale.Crop,
             modifier = Modifier

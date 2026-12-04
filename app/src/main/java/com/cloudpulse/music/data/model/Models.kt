@@ -1,5 +1,6 @@
 package com.cloudpulse.music.data.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 enum class AudioQuality(val apiLevel: String, val label: String, val desc: String) {
@@ -15,6 +16,45 @@ enum class PlayMode(val label: String) {
     HEART("心动模式")
 }
 
+@Immutable
+@Serializable
+data class ArtistBrief(
+    val id: Long,
+    val name: String,
+    val avatarUrl: String = "",
+    val alias: String = "",
+    val musicSize: Int = 0,
+    val albumSize: Int = 0
+)
+
+@Immutable
+data class ArtistDetail(
+    val artist: ArtistBrief,
+    val briefDesc: String,
+    val hotSongs: List<Track>,
+    val followed: Boolean = false
+)
+
+@Immutable
+@Serializable
+data class AlbumSummary(
+    val id: Long,
+    val name: String,
+    val coverUrl: String,
+    val artistName: String,
+    val artistId: Long = 0L,
+    val publishTimeMs: Long = 0L,
+    val size: Int = 0
+)
+
+@Immutable
+data class AlbumDetail(
+    val album: AlbumSummary,
+    val description: String,
+    val tracks: List<Track>
+)
+
+@Immutable
 @Serializable
 data class Track(
     val id: Long,
@@ -25,11 +65,13 @@ data class Track(
     val durationMs: Long,
     val fee: Int = 0, // 1 = VIP, 4 = 付费专辑
     val isDownloaded: Boolean = false,
-    val localPath: String? = null
+    val localPath: String? = null,
+    val artists: List<ArtistBrief> = emptyList()
 ) {
     val isVipOnly: Boolean get() = fee == 1 || fee == 4
 }
 
+@Immutable
 data class TrackUrlInfo(
     val url: String?,
     val isTrial: Boolean,
@@ -37,6 +79,7 @@ data class TrackUrlInfo(
     val level: String
 )
 
+@Immutable
 @Serializable
 data class Playlist(
     val id: Long,
@@ -49,6 +92,7 @@ data class Playlist(
     val specialType: Int = 0 // 5 = 我喜欢的音乐
 )
 
+@Immutable
 data class UserProfile(
     val userId: Long,
     val nickname: String,
@@ -58,6 +102,7 @@ data class UserProfile(
     val vipType: Int = 0
 )
 
+@Immutable
 @Serializable
 data class PlayRecordItem(
     val track: Track,
@@ -65,12 +110,14 @@ data class PlayRecordItem(
     val score: Int
 )
 
+@Immutable
 data class LyricLine(
     val timeMs: Long,
     val text: String,
     val translation: String? = null
 )
 
+@Immutable
 data class SongComment(
     val commentId: Long,
     val userName: String,
@@ -81,6 +128,7 @@ data class SongComment(
     val isHot: Boolean = false
 )
 
+@Immutable
 @Serializable
 data class HotSearchItem(
     val rank: Int,
@@ -90,6 +138,7 @@ data class HotSearchItem(
     val iconType: Int // 1 = HOT, 2 = NEW
 )
 
+@Immutable
 @Serializable
 data class DiscoverSnapshot(
     val playlists: List<Playlist> = emptyList(),

@@ -30,6 +30,7 @@ class UserPreferences(
         private val KEY_SHOW_TRANSLATION = booleanPreferencesKey("pref_show_lyric_trans")
         private val KEY_ALLOW_SIMULTANEOUS = booleanPreferencesKey("pref_allow_simultaneous_playback")
         private val KEY_AUDIO_CACHE_LIMIT = stringPreferencesKey("pref_audio_cache_limit")
+        private val KEY_SPLASH_ANIMATION = booleanPreferencesKey("pref_splash_animation_enabled")
     }
 
     val audioQuality: Flow<AudioQuality> = dataStore.data.map { prefs ->
@@ -57,6 +58,11 @@ class UserPreferences(
         AudioCacheLimit.entries.firstOrNull { it.name == saved } ?: AudioCacheLimit.MB_512
     }
 
+    /** 是否在冷启动时播放「Welcome Jay 𝄞」专属启动动画（默认开启）。 */
+    val splashAnimationEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_SPLASH_ANIMATION] ?: true
+    }
+
     suspend fun setAudioQuality(quality: AudioQuality) {
         dataStore.edit { it[KEY_QUALITY] = quality.name }
     }
@@ -75,5 +81,9 @@ class UserPreferences(
 
     suspend fun setAudioCacheLimit(limit: AudioCacheLimit) {
         dataStore.edit { it[KEY_AUDIO_CACHE_LIMIT] = limit.name }
+    }
+
+    suspend fun setSplashAnimationEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_SPLASH_ANIMATION] = enabled }
     }
 }

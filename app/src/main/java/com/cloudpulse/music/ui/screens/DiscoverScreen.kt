@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +51,7 @@ import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.ui.components.TrackRowItem
 import com.cloudpulse.music.ui.components.formatPlayCount
 import com.cloudpulse.music.ui.components.liquidGlass
+import com.cloudpulse.music.ui.components.sizedImageUrl
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
 import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.launch
@@ -105,13 +107,14 @@ fun DiscoverScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 180.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 180.dp)
     ) {
         // 顶部栏：极简标题 + 右上角圆形 Liquid Glass 搜索快捷入口（无个人信息头像）
-        item {
+        item(key = "discover_top") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -197,9 +200,11 @@ fun DiscoverScreen(
         }
 
         // 每日推荐 + 心动模式 双主卡（内容层无硬边框）
-        item {
+        item(key = "discover_hero") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Box(
@@ -310,8 +315,11 @@ fun DiscoverScreen(
 
         // 精选歌单横向滑动
         if (playlists.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "discover_playlists") {
+                Column(
+                    modifier = Modifier.padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -342,7 +350,7 @@ fun DiscoverScreen(
                                         .background(colors.contentSurface)
                                 ) {
                                     AsyncImage(
-                                        model = pl.coverUrl,
+                                        model = sizedImageUrl(pl.coverUrl, 360),
                                         contentDescription = pl.name,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -379,62 +387,79 @@ fun DiscoverScreen(
             }
         }
 
-        // 今日为你精选单曲
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+        // 今日为你精选单曲（真正 LazyColumn 虚拟化懒加载）
+        item(key = "discover_songs_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isLoggedIn) "每日推荐单曲" else "热门精选单曲",
+                    color = colors.fg,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (dailySongs.isNotEmpty()) {
                     Text(
-                        text = if (isLoggedIn) "每日推荐单曲" else "热门精选单曲",
-                        color = colors.fg,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+                        text = "全部播放 ›",
+                        color = colors.fgSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onPlayTracks(dailySongs, 0, "正在播放 · 每日推荐") }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
-                    if (dailySongs.isNotEmpty()) {
-                        Text(
-                            text = "全部播放 ›",
-                            color = colors.fgSecondary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onPlayTracks(dailySongs, 0, "正在播放 · 每日推荐") }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
                 }
+            }
+        }
 
-                if (loading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(colors.contentSurface)
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        dailySongs.take(15).forEachIndexed { idx, track ->
-                            TrackRowItem(
-                                track = track,
-                                isCurrent = track.id == currentTrackId,
-                                isDownloaded = downloadedIds.contains(track.id),
-                                onClick = { onPlayTracks(dailySongs, idx, "正在播放 · 每日推荐") },
-                                onMoreClick = { onTrackMoreClick(track) }
-                            )
-                        }
-                    }
+        val shownDaily = dailySongs.take(15)
+        if (loading) {
+            item(key = "discover_loading") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
+                }
+            }
+        } else if (shownDaily.isNotEmpty()) {
+            val lastIdx = shownDaily.lastIndex
+            itemsIndexed(
+                items = shownDaily,
+                key = { idx, t -> "daily_${t.id}_$idx" }
+            ) { idx, track ->
+                val shape = when {
+                    lastIdx == 0 -> RoundedCornerShape(26.dp)
+                    idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                    idx == lastIdx -> RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(colors.contentSurface)
+                        .padding(
+                            start = 8.dp,
+                            end = 8.dp,
+                            top = if (idx == 0) 8.dp else 1.dp,
+                            bottom = if (idx == lastIdx) 8.dp else 1.dp
+                        )
+                ) {
+                    TrackRowItem(
+                        track = track,
+                        isCurrent = track.id == currentTrackId,
+                        isDownloaded = downloadedIds.contains(track.id),
+                        onClick = { onPlayTracks(dailySongs, idx, "正在播放 · 每日推荐") },
+                        onMoreClick = { onTrackMoreClick(track) }
+                    )
                 }
             }
         }

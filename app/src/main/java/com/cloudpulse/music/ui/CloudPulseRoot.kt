@@ -1,13 +1,24 @@
 package com.cloudpulse.music.ui
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,13 +27,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -30,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,21 +65,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
+import coil3.compose.AsyncImage
 import com.cloudpulse.music.AppContainer
 import com.cloudpulse.music.data.local.GlassThemeMode
+import com.cloudpulse.music.data.model.AlbumSummary
+import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.AudioQuality
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.Track
+import com.cloudpulse.music.ui.components.CloudPulseSplashOverlay
 import com.cloudpulse.music.ui.components.FluidMeshBackground
 import com.cloudpulse.music.ui.components.LiquidJellyBottomNavBar
 import com.cloudpulse.music.ui.components.LiquidMiniPlayerBar
 import com.cloudpulse.music.ui.components.MainTab
 import com.cloudpulse.music.ui.components.liquidGlass
+import com.cloudpulse.music.ui.screens.AlbumDetailScreen
+import com.cloudpulse.music.ui.screens.ArtistDetailScreen
 import com.cloudpulse.music.ui.screens.DiscoverScreen
 import com.cloudpulse.music.ui.screens.DownloadsScreen
 import com.cloudpulse.music.ui.screens.FullPlayerScreen
@@ -69,10 +112,15 @@ import com.cloudpulse.music.ui.theme.rememberCoverFluidColors
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+private enum class ColdSplashStage { CHECKING, PLAYING, DISMISSED }
 
 private sealed interface SubRoute {
     data class PlaylistDetail(val playlist: Playlist, val isLiked: Boolean) : SubRoute
+    data class ArtistDetail(val artist: ArtistBrief) : SubRoute
+    data class AlbumDetail(val album: AlbumSummary) : SubRoute
     data object Stats : SubRoute
     data object Downloads : SubRoute
     data object Settings : SubRoute
@@ -90,6 +138,7 @@ fun CloudPulseRoot(container: AppContainer) {
     val showTranslation by preferences.showLyricTranslation.collectAsState(initial = true)
     val playerState by playerController.uiState.collectAsState()
     val userProfile by repository.userProfile.collectAsState()
+    val userPlaylists by repository.userPlaylists.collectAsState()
     val likedIds by repository.likedTrackIds.collectAsState()
     val downloads by repository.observeDownloads().collectAsState(initial = emptyList())
     val downloadingIds by repository.downloadManager.downloadingIds.collectAsState()
@@ -98,21 +147,113 @@ fun CloudPulseRoot(container: AppContainer) {
     val fluidColors = rememberCoverFluidColors(playerState.currentTrack?.coverUrl)
 
     var activeTab by remember { mutableStateOf(MainTab.HEART) }
-    var subRoute by remember { mutableStateOf<SubRoute?>(null) }
+    var displayedTab by remember { mutableStateOf(MainTab.HEART) }
+    var mountedTabs by remember { mutableStateOf(setOf(MainTab.HEART)) }
+    var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
+    var displayedSubRoute by remember { mutableStateOf<SubRoute?>(null) }
+    var playlistRefreshKey by remember { mutableIntStateOf(0) }
     var searchAutoFocus by remember { mutableStateOf(false) }
     var fullPlayerOpen by remember { mutableStateOf(false) }
     var showLoginSheet by remember { mutableStateOf(false) }
+    var showCreatePlaylistSheet by remember { mutableStateOf(false) }
+    var pendingTrackForNewPlaylist by remember { mutableStateOf<Track?>(null) }
+    var collectTrack by remember { mutableStateOf<Track?>(null) }
+    var artistPickerList by remember { mutableStateOf<List<ArtistBrief>?>(null) }
     var actionTrack by remember { mutableStateOf<Track?>(null) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
+    var coldSplashStage by remember { mutableStateOf(ColdSplashStage.CHECKING) }
+    var manualSplashPreview by remember { mutableStateOf(false) }
+    var accountReady by remember { mutableStateOf(false) }
+    var initialHeartTriggered by remember { mutableStateOf(false) }
+
+    val currentTopSub = subRouteStack.lastOrNull()
+    if (currentTopSub != null) {
+        displayedSubRoute = currentTopSub
+    }
+
+    fun pushSubRoute(route: SubRoute) {
+        if (subRouteStack.lastOrNull() == route) return
+        subRouteStack = subRouteStack + route
+    }
+
+    fun popSubRoute() {
+        if (subRouteStack.isNotEmpty()) {
+            subRouteStack = subRouteStack.dropLast(1)
+        }
+    }
+
+    fun clearSubRoutes() {
+        subRouteStack = emptyList()
+    }
 
     val scope = rememberCoroutineScope()
 
+    fun openArtistPage(artist: ArtistBrief) {
+        fullPlayerOpen = false
+        pushSubRoute(SubRoute.ArtistDetail(artist))
+    }
+
+    fun openArtistFromTrack(track: Track) {
+        scope.launch {
+            val artists = repository.resolveArtistsForTrack(track)
+            when {
+                artists.isEmpty() -> playerController.emitToast("暂未找到相关歌手")
+                artists.size == 1 -> openArtistPage(artists.first())
+                else -> artistPickerList = artists
+            }
+        }
+    }
+
+    fun requestCollectToPlaylist(track: Track) {
+        if (userProfile == null) {
+            showLoginSheet = true
+        } else {
+            collectTrack = track
+        }
+    }
+
+    // 底栏滑块先行 + 页面错峰加载：点击底栏后滑块立刻零阻塞起飞，约 95ms 后再切换并淡入目标页（快速连点自动合并跳过中间页）
+    LaunchedEffect(activeTab) {
+        if (displayedTab != activeTab) {
+            delay(95L)
+            displayedTab = activeTab
+            if (!mountedTabs.contains(activeTab)) {
+                mountedTabs = mountedTabs + activeTab
+            }
+        }
+    }
+
+    // 系统返回键：优先收起全屏播放页，其次按二级页面回退栈逐级向左滑出返回
+    BackHandler(enabled = fullPlayerOpen || subRouteStack.isNotEmpty()) {
+        if (fullPlayerOpen) {
+            fullPlayerOpen = false
+        } else {
+            popSubRoute()
+        }
+    }
+
     LaunchedEffect(Unit) {
+        val splashEnabled = preferences.splashAnimationEnabled.first()
         playerController.connectIfNeeded()
+        val alreadyPlaying = playerController.uiState.value.isPlaying ||
+            playerController.uiState.value.currentTrack != null
+        coldSplashStage = if (splashEnabled && !alreadyPlaying) {
+            ColdSplashStage.PLAYING
+        } else {
+            ColdSplashStage.DISMISSED
+        }
+        // 动画播放期间后台静默刷新登录态，保持纯净静音
         repository.refreshAccountState()
-        // 首次启动登录态就绪后，若尚无正在播放的歌曲，自动进入心动推歌流并开播
-        if (playerController.uiState.value.currentTrack == null) {
-            playerController.startInfiniteHeartStream(forceRefresh = false)
+        accountReady = true
+    }
+
+    // 首次冷启动：待启动动画自然淡出或点击跳过后再无缝自动开播心动推歌流
+    LaunchedEffect(coldSplashStage, accountReady) {
+        if (coldSplashStage == ColdSplashStage.DISMISSED && accountReady && !initialHeartTriggered) {
+            initialHeartTriggered = true
+            if (playerController.uiState.value.currentTrack == null) {
+                playerController.startInfiniteHeartStream(forceRefresh = false)
+            }
         }
     }
 
@@ -126,8 +267,9 @@ fun CloudPulseRoot(container: AppContainer) {
 
     CloudPulseTheme(themeMode = themeMode) {
         val colors = LocalCloudPulseColors.current
-        val isHeartPageVisible = activeTab == MainTab.HEART && subRoute == null
-        val isDarkScreen = colors.isDark || isHeartPageVisible || fullPlayerOpen
+        val isHeartPageVisible = activeTab == MainTab.HEART && subRouteStack.isEmpty()
+        val splashShowing = coldSplashStage != ColdSplashStage.DISMISSED || manualSplashPreview
+        val isDarkScreen = colors.isDark || fullPlayerOpen || splashShowing
 
         // 动态适配状态栏文字/图标颜色（深色背景、心动页、全屏播放页一律纯白图标）
         val view = LocalView.current
@@ -144,10 +286,20 @@ fun CloudPulseRoot(container: AppContainer) {
             drawRect(colors.background)
             drawContent()
         }
+        val subBgBackdrop = rememberLayerBackdrop {
+            drawRect(colors.background)
+            drawContent()
+        }
         val mainBackdrop = rememberLayerBackdrop {
             drawRect(colors.background)
             drawContent()
         }
+
+        val subOverlayProgress by animateFloatAsState(
+            targetValue = if (subRouteStack.isNotEmpty()) 1f else 0f,
+            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+            label = "subOverlayProgress"
+        )
 
         Box(modifier = Modifier.fillMaxSize()) {
             // 底层背景 + 主页面内容注册为外层悬浮控件的 Liquid Glass 采样源
@@ -166,154 +318,343 @@ fun CloudPulseRoot(container: AppContainer) {
                         fluidColors = fluidColors,
                         scrimColor = colors.scrim,
                         baseBackground = colors.background,
-                        blobAlpha = if (colors.isDark) 0.62f else 0.36f
+                        blobAlpha = if (colors.isDark) 0.72f else 0.72f
                     )
                 }
 
-                val currentSub = subRoute
-                if (currentSub != null) {
-                    when (currentSub) {
-                        is SubRoute.PlaylistDetail -> PlaylistDetailScreen(
-                            backdrop = bgBackdrop,
-                            playlist = currentSub.playlist,
-                            isLikedPlaylist = currentSub.isLiked,
-                            repository = repository,
-                            currentTrackId = playerState.currentTrack?.id,
-                            downloadedIds = downloadedIds,
-                            onBack = { subRoute = null },
-                            onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
-                            onStartHeartMode = {
-                                subRoute = null
-                                activeTab = MainTab.HEART
-                                playerController.startHeartMode()
-                            },
-                            onTrackMoreClick = { actionTrack = it }
-                        )
-
-                        SubRoute.Stats -> ListeningStatsScreen(
-                            backdrop = bgBackdrop,
-                            repository = repository,
-                            currentTrackId = playerState.currentTrack?.id,
-                            downloadedIds = downloadedIds,
-                            onBack = { subRoute = null },
-                            onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
-                            onTrackMoreClick = { actionTrack = it }
-                        )
-
-                        SubRoute.Downloads -> DownloadsScreen(
-                            backdrop = bgBackdrop,
-                            repository = repository,
-                            currentTrackId = playerState.currentTrack?.id,
-                            onBack = { subRoute = null },
-                            onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) }
-                        )
-
-                        SubRoute.Settings -> SettingsScreen(
-                            backdrop = bgBackdrop,
-                            repository = repository,
-                            preferences = preferences,
-                            themeMode = themeMode,
-                            audioQuality = audioQuality,
-                            onBack = { subRoute = null },
-                            onOpenLogin = { showLoginSheet = true },
-                            onToast = { playerController.emitToast(it) }
-                        )
-                    }
-                } else {
-                    when (activeTab) {
-                        MainTab.HEART -> HeartTabScreen(
-                            backdrop = bgBackdrop,
-                            playerState = playerState,
-                            fluidColors = fluidColors,
-                            audioQuality = audioQuality,
-                            showTranslation = showTranslation,
-                            likedIds = likedIds,
-                            downloadedIds = downloadedIds,
-                            downloadingIds = downloadingIds,
-                            repository = repository,
-                            preferences = preferences,
-                            playerController = playerController,
-                            onToggleLike = { trackId ->
-                                if (userProfile == null) {
-                                    showLoginSheet = true
-                                } else {
-                                    scope.launch {
-                                        repository.toggleLike(trackId)
-                                        playerController.emitToast(
-                                            if (repository.likedTrackIds.value.contains(trackId)) "已加入「我喜欢的音乐」" else "已取消红心"
-                                        )
+                // 底层四主 Tab 常驻缓存 + 加长柔和淡出淡入（320ms 淡出 / 400ms 淡入）：
+                // 首次进入才挂载，之后常驻保留组合树与滚动位置，切换纯走 GPU alpha 零重建开销
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = size.width * 0.16f * subOverlayProgress
+                            val scale = 1f - 0.03f * subOverlayProgress
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                ) {
+                    MainTab.entries.forEach { tab ->
+                        if (mountedTabs.contains(tab)) {
+                            val isCurrentDisplayed = displayedTab == tab
+                            val targetAlpha = when {
+                                isCurrentDisplayed && activeTab == tab -> 1f
+                                isCurrentDisplayed && activeTab != tab -> 0.52f
+                                else -> 0f
+                            }
+                            val tabAlpha by animateFloatAsState(
+                                targetValue = targetAlpha,
+                                animationSpec = tween(
+                                    durationMillis = if (isCurrentDisplayed) 400 else 320,
+                                    easing = FastOutSlowInEasing
+                                ),
+                                label = "tabFade_${tab.name}"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(if (isCurrentDisplayed) 1f else 0f)
+                                    .layout { measurable, constraints ->
+                                        val placeable = measurable.measure(constraints)
+                                        layout(placeable.width, placeable.height) {
+                                            if (isCurrentDisplayed || tabAlpha > 0.005f) {
+                                                placeable.placeRelative(0, 0)
+                                            }
+                                        }
                                     }
+                                    .graphicsLayer {
+                                        alpha = if (tabAlpha <= 0.005f) 0f else tabAlpha
+                                    }
+                            ) {
+                                when (tab) {
+                                    MainTab.HEART -> HeartTabScreen(
+                                        backdrop = bgBackdrop,
+                                        playerState = playerState,
+                                        fluidColors = fluidColors,
+                                        audioQuality = audioQuality,
+                                        showTranslation = showTranslation,
+                                        likedIds = likedIds,
+                                        downloadedIds = downloadedIds,
+                                        downloadingIds = downloadingIds,
+                                        repository = repository,
+                                        preferences = preferences,
+                                        playerController = playerController,
+                                        isVisible = isCurrentDisplayed && subRouteStack.isEmpty() && !fullPlayerOpen,
+                                        onToggleLike = { trackId ->
+                                            if (userProfile == null) {
+                                                showLoginSheet = true
+                                            } else {
+                                                scope.launch {
+                                                    repository.toggleLike(trackId)
+                                                    playerController.emitToast(
+                                                        if (repository.likedTrackIds.value.contains(trackId)) "已加入「我喜欢的音乐」" else "已取消红心"
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onOpenTrackArtist = { openArtistFromTrack(it) },
+                                        onCollectToPlaylist = { requestCollectToPlaylist(it) }
+                                    )
+
+                                    MainTab.DISCOVER -> DiscoverScreen(
+                                        backdrop = bgBackdrop,
+                                        repository = repository,
+                                        isLoggedIn = userProfile != null,
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        downloadedIds = downloadedIds,
+                                        onQuickSearchClick = {
+                                            activeTab = MainTab.SEARCH
+                                            searchAutoFocus = true
+                                        },
+                                        onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
+                                        onStartHeartMode = {
+                                            activeTab = MainTab.HEART
+                                            playerController.startHeartMode()
+                                        },
+                                        onOpenPlaylist = { pushSubRoute(SubRoute.PlaylistDetail(it, false)) },
+                                        onTrackMoreClick = { actionTrack = it },
+                                        onRequireLogin = { showLoginSheet = true }
+                                    )
+
+                                    MainTab.SEARCH -> SearchScreen(
+                                        backdrop = bgBackdrop,
+                                        repository = repository,
+                                        autoFocus = searchAutoFocus && isCurrentDisplayed,
+                                        onAutoFocusConsumed = { searchAutoFocus = false },
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        downloadedIds = downloadedIds,
+                                        onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
+                                        onOpenPlaylist = { pushSubRoute(SubRoute.PlaylistDetail(it, false)) },
+                                        onOpenArtist = { pushSubRoute(SubRoute.ArtistDetail(it)) },
+                                        onTrackMoreClick = { actionTrack = it }
+                                    )
+
+                                    MainTab.LIBRARY -> LibraryScreen(
+                                        backdrop = bgBackdrop,
+                                        repository = repository,
+                                        preferredQuality = audioQuality,
+                                        onOpenLogin = { showLoginSheet = true },
+                                        onOpenStats = { pushSubRoute(SubRoute.Stats) },
+                                        onOpenDownloads = { pushSubRoute(SubRoute.Downloads) },
+                                        onOpenSettings = { pushSubRoute(SubRoute.Settings) },
+                                        onOpenLikedPlaylist = { pl -> pushSubRoute(SubRoute.PlaylistDetail(pl, true)) },
+                                        onStartHeartMode = {
+                                            activeTab = MainTab.HEART
+                                            playerController.startHeartMode()
+                                        },
+                                        onOpenPlaylist = { pl -> pushSubRoute(SubRoute.PlaylistDetail(pl, false)) },
+                                        onCreatePlaylistClick = {
+                                            pendingTrackForNewPlaylist = null
+                                            showCreatePlaylistSheet = true
+                                        }
+                                    )
+                                }
+                                // 正在淡出的旧页面屏蔽一切手势响应，防止过渡期误触旧页按钮
+                                if (!isCurrentDisplayed) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .pointerInput(Unit) {
+                                                awaitPointerEventScope {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                        event.changes.forEach { it.consume() }
+                                                    }
+                                                }
+                                            }
+                                    )
                                 }
                             }
-                        )
+                        }
+                    }
+                }
 
-                        MainTab.DISCOVER -> DiscoverScreen(
-                            backdrop = bgBackdrop,
-                            repository = repository,
-                            isLoggedIn = userProfile != null,
-                            currentTrackId = playerState.currentTrack?.id,
-                            downloadedIds = downloadedIds,
-                            onQuickSearchClick = {
-                                activeTab = MainTab.SEARCH
-                                searchAutoFocus = true
-                            },
-                            onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
-                            onStartHeartMode = {
-                                activeTab = MainTab.HEART
-                                playerController.startHeartMode()
-                            },
-                            onOpenPlaylist = { subRoute = SubRoute.PlaylistDetail(it, false) },
-                            onTrackMoreClick = { actionTrack = it },
-                            onRequireLogin = { showLoginSheet = true }
-                        )
+                // 底层景深柔光压暗遮罩（增强前后页面的立体层级感）
+                if (subOverlayProgress > 0.005f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Color.Black.copy(
+                                    alpha = (if (colors.isDark) 0.36f else 0.14f) * subOverlayProgress
+                                )
+                            )
+                    )
+                }
 
-                        MainTab.SEARCH -> SearchScreen(
-                            backdrop = bgBackdrop,
-                            repository = repository,
-                            autoFocus = searchAutoFocus,
-                            onAutoFocusConsumed = { searchAutoFocus = false },
-                            currentTrackId = playerState.currentTrack?.id,
-                            downloadedIds = downloadedIds,
-                            onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
-                            onOpenPlaylist = { subRoute = SubRoute.PlaylistDetail(it, false) },
-                            onTrackMoreClick = { actionTrack = it }
-                        )
+                // 二级页面回退栈层（歌单详情、歌手主页、专辑详情、听歌排行、离线下载、设置）：
+                // 进入时从左侧滑入，返回时向左滑出；支持多级栈逐级返回
+                AnimatedVisibility(
+                    visible = subRouteStack.isNotEmpty(),
+                    enter = slideInHorizontally(
+                        animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
+                        initialOffsetX = { fullWidth -> -fullWidth }
+                    ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                        targetOffsetX = { fullWidth -> -fullWidth }
+                    ) + fadeOut(animationSpec = tween(durationMillis = 200)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    val currentSub = displayedSubRoute
+                    if (currentSub != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {}
+                                )
+                        ) {
+                            // 独立不透明流体背景，防止滑动转场时与底层页面内容重影穿帮
+                            Box(
+                                modifier = Modifier
+                                    .layerBackdrop(subBgBackdrop)
+                                    .fillMaxSize()
+                            ) {
+                                FluidMeshBackground(
+                                    fluidColors = fluidColors,
+                                    scrimColor = colors.scrim,
+                                    baseBackground = colors.background,
+                                    blobAlpha = 0.72f
+                                )
+                            }
 
-                        MainTab.LIBRARY -> LibraryScreen(
-                            backdrop = bgBackdrop,
-                            repository = repository,
-                            preferredQuality = audioQuality,
-                            onOpenLogin = { showLoginSheet = true },
-                            onOpenStats = { subRoute = SubRoute.Stats },
-                            onOpenDownloads = { subRoute = SubRoute.Downloads },
-                            onOpenSettings = { subRoute = SubRoute.Settings },
-                            onOpenLikedPlaylist = { pl -> subRoute = SubRoute.PlaylistDetail(pl, true) },
-                            onStartHeartMode = {
-                                activeTab = MainTab.HEART
-                                playerController.startHeartMode()
-                            },
-                            onOpenPlaylist = { pl -> subRoute = SubRoute.PlaylistDetail(pl, false) }
-                        )
+                            AnimatedContent(
+                                targetState = currentSub,
+                                transitionSpec = {
+                                    (slideInHorizontally(
+                                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                        initialOffsetX = { -it / 3 }
+                                    ) + fadeIn(tween(220))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { -it / 4 }
+                                        ) + fadeOut(tween(180)))
+                                },
+                                label = "subRouteStackTransition",
+                                modifier = Modifier.fillMaxSize()
+                            ) { sub ->
+                                when (sub) {
+                                    is SubRoute.PlaylistDetail -> PlaylistDetailScreen(
+                                        backdrop = subBgBackdrop,
+                                        playlist = sub.playlist,
+                                        isLikedPlaylist = sub.isLiked,
+                                        repository = repository,
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        downloadedIds = downloadedIds,
+                                        tracksRefreshKey = playlistRefreshKey,
+                                        onBack = { popSubRoute() },
+                                        onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
+                                        onStartHeartMode = {
+                                            clearSubRoutes()
+                                            activeTab = MainTab.HEART
+                                            playerController.startHeartMode()
+                                        },
+                                        onTrackMoreClick = { actionTrack = it },
+                                        onDeletePlaylist = { pl ->
+                                            scope.launch {
+                                                val res = repository.deletePlaylist(pl.id)
+                                                res.onSuccess {
+                                                    playerController.emitToast("已删除歌单「${pl.name}」")
+                                                    popSubRoute()
+                                                }.onFailure { err ->
+                                                    playerController.emitToast(err.message ?: "删除失败")
+                                                }
+                                            }
+                                        }
+                                    )
+
+                                    is SubRoute.ArtistDetail -> ArtistDetailScreen(
+                                        backdrop = subBgBackdrop,
+                                        artist = sub.artist,
+                                        repository = repository,
+                                        isLoggedIn = userProfile != null,
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        downloadedIds = downloadedIds,
+                                        onBack = { popSubRoute() },
+                                        onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
+                                        onOpenAlbum = { album -> pushSubRoute(SubRoute.AlbumDetail(album)) },
+                                        onTrackMoreClick = { actionTrack = it },
+                                        onRequireLogin = { showLoginSheet = true },
+                                        onToast = { playerController.emitToast(it) }
+                                    )
+
+                                    is SubRoute.AlbumDetail -> AlbumDetailScreen(
+                                        backdrop = subBgBackdrop,
+                                        album = sub.album,
+                                        repository = repository,
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        downloadedIds = downloadedIds,
+                                        onBack = { popSubRoute() },
+                                        onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
+                                        onOpenArtist = { artist -> pushSubRoute(SubRoute.ArtistDetail(artist)) },
+                                        onTrackMoreClick = { actionTrack = it }
+                                    )
+
+                                    SubRoute.Stats -> ListeningStatsScreen(
+                                        backdrop = subBgBackdrop,
+                                        repository = repository,
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        downloadedIds = downloadedIds,
+                                        onBack = { popSubRoute() },
+                                        onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
+                                        onTrackMoreClick = { actionTrack = it }
+                                    )
+
+                                    SubRoute.Downloads -> DownloadsScreen(
+                                        backdrop = subBgBackdrop,
+                                        repository = repository,
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        onBack = { popSubRoute() },
+                                        onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) }
+                                    )
+
+                                    SubRoute.Settings -> SettingsScreen(
+                                        backdrop = subBgBackdrop,
+                                        repository = repository,
+                                        preferences = preferences,
+                                        themeMode = themeMode,
+                                        audioQuality = audioQuality,
+                                        onBack = { popSubRoute() },
+                                        onOpenLogin = { showLoginSheet = true },
+                                        onPreviewSplash = { manualSplashPreview = true },
+                                        onToast = { playerController.emitToast(it) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // 悬浮控制层：分离式 Liquid Glass 双胶囊（心动页隐藏迷你播放条，仅保留四图标果冻导航）
-            Column(
+            // 悬浮迷你播放条：独立固定定位在底部导航栏上方，纯 GPU 淡入淡出与微移，绝不触发底栏重新布局
+            val playingTrack = playerState.currentTrack
+            AnimatedVisibility(
+                visible = playingTrack != null && !isHeartPageVisible,
+                enter = fadeIn(animationSpec = tween(durationMillis = 340, delayMillis = 70)) +
+                    slideInVertically(
+                        animationSpec = tween(durationMillis = 340, delayMillis = 70, easing = FastOutSlowInEasing),
+                        initialOffsetY = { it / 3 }
+                    ),
+                exit = fadeOut(animationSpec = tween(durationMillis = 250)) +
+                    slideOutVertically(
+                        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+                        targetOffsetY = { it / 3 }
+                    ),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 82.dp)
             ) {
-                val playingTrack = playerState.currentTrack
-                if (playingTrack != null && !isHeartPageVisible) {
+                playingTrack?.let { currentPlaying ->
                     LiquidMiniPlayerBar(
                         backdrop = mainBackdrop,
-                        track = playingTrack,
+                        track = currentPlaying,
                         isPlaying = playerState.isPlaying,
-                        isLiked = likedIds.contains(playingTrack.id),
+                        isLiked = likedIds.contains(currentPlaying.id),
                         playMode = playerState.playMode,
                         positionFlow = playerController.positionMs,
                         durationMs = playerState.durationMs,
@@ -323,9 +664,9 @@ fun CloudPulseRoot(container: AppContainer) {
                                 showLoginSheet = true
                             } else {
                                 scope.launch {
-                                    repository.toggleLike(playingTrack.id)
+                                    repository.toggleLike(currentPlaying.id)
                                     playerController.emitToast(
-                                        if (repository.likedTrackIds.value.contains(playingTrack.id)) "已加入「我喜欢的音乐」" else "已取消红心"
+                                        if (repository.likedTrackIds.value.contains(currentPlaying.id)) "已加入「我喜欢的音乐」" else "已取消红心"
                                     )
                                 }
                             }
@@ -333,17 +674,22 @@ fun CloudPulseRoot(container: AppContainer) {
                         onTogglePlay = { playerController.togglePlayPause() }
                     )
                 }
-
-                LiquidJellyBottomNavBar(
-                    backdrop = mainBackdrop,
-                    activeTab = activeTab,
-                    onSelectTab = { tab ->
-                        activeTab = tab
-                        subRoute = null
-                    },
-                    forceDarkStyle = isHeartPageVisible
-                )
             }
+
+            // 固定贴底的果冻导航栏：坐标恒定不变，切换页面过程中零重新测量布局
+            LiquidJellyBottomNavBar(
+                backdrop = mainBackdrop,
+                activeTab = activeTab,
+                onSelectTab = { tab ->
+                    activeTab = tab
+                    clearSubRoutes()
+                },
+                forceDarkStyle = false,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            )
 
             // 全屏沉浸式播放页
             AnimatedVisibility(
@@ -376,7 +722,9 @@ fun CloudPulseRoot(container: AppContainer) {
                                     )
                                 }
                             }
-                        }
+                        },
+                        onOpenTrackArtist = { openArtistFromTrack(it) },
+                        onCollectToPlaylist = { requestCollectToPlaylist(it) }
                     )
                 }
             }
@@ -402,10 +750,35 @@ fun CloudPulseRoot(container: AppContainer) {
                     }
                 }
             }
+
+            // 冷启动纯黑衔接与专属启动动画遮罩（支持轻点屏幕随时跳过）
+            when (coldSplashStage) {
+                ColdSplashStage.CHECKING -> Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                )
+
+                ColdSplashStage.PLAYING -> CloudPulseSplashOverlay(
+                    onFinished = { coldSplashStage = ColdSplashStage.DISMISSED }
+                )
+
+                ColdSplashStage.DISMISSED -> Unit
+            }
+
+            // 设置页手动触发的全屏启动动画预览（不干扰当前播放音乐）
+            if (manualSplashPreview) {
+                CloudPulseSplashOverlay(
+                    onFinished = { manualSplashPreview = false }
+                )
+            }
         }
 
         // 单曲更多操作弹窗
         actionTrack?.let { t ->
+            val currentOwnedPlaylist = (currentTopSub as? SubRoute.PlaylistDetail)
+                ?.takeIf { it.playlist.isMine && !it.isLiked }
+                ?.playlist
             ModalBottomSheet(
                 onDismissRequest = { actionTrack = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -436,6 +809,16 @@ fun CloudPulseRoot(container: AppContainer) {
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        ActionChip("收藏到歌单", Modifier.weight(1f)) {
+                            actionTrack = null
+                            requestCollectToPlaylist(t)
+                        }
+                        ActionChip("查看歌手", Modifier.weight(1f)) {
+                            actionTrack = null
+                            openArtistFromTrack(t)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         ActionChip("离线下载 (${audioQuality.label})", Modifier.weight(1f)) {
                             scope.launch {
                                 val res = repository.downloadTrack(t, audioQuality)
@@ -453,6 +836,314 @@ fun CloudPulseRoot(container: AppContainer) {
                                 }
                             }
                             actionTrack = null
+                        }
+                    }
+                    if (currentOwnedPlaylist != null) {
+                        ActionChip(
+                            label = "从「${currentOwnedPlaylist.name}」移除",
+                            modifier = Modifier.fillMaxWidth(),
+                            textColor = Color(0xFFFB7185)
+                        ) {
+                            actionTrack = null
+                            scope.launch {
+                                val res = repository.removeTrackFromPlaylist(currentOwnedPlaylist.id, t.id)
+                                res.onSuccess {
+                                    playlistRefreshKey++
+                                    playerController.emitToast("已从歌单移除「${t.title}」")
+                                }.onFailure { err ->
+                                    playerController.emitToast(err.message ?: "移除失败")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 收藏到歌单弹窗
+        collectTrack?.let { t ->
+            val myPlaylists = remember(userPlaylists) { userPlaylists.filter { it.isMine } }
+            ModalBottomSheet(
+                onDismissRequest = { collectTrack = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = Color(0xF5141722),
+                contentColor = Color.White
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("收藏到歌单", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("${t.title} · ${t.artist}", color = Color.White.copy(0.6f), fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable {
+                                collectTrack = null
+                                pendingTrackForNewPlaylist = t
+                                showCreatePlaylistSheet = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("新建歌单并加入", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    if (myPlaylists.isEmpty()) {
+                        Text(
+                            text = "暂无自建歌单，可点上方直接新建",
+                            color = Color.White.copy(0.55f),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(vertical = 18.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(myPlaylists, key = { it.id }) { pl ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color.White.copy(alpha = 0.07f))
+                                        .clickable {
+                                            collectTrack = null
+                                            scope.launch {
+                                                val res = repository.addTrackToPlaylist(pl.id, t.id)
+                                                res.onSuccess {
+                                                    if ((currentTopSub as? SubRoute.PlaylistDetail)?.playlist?.id == pl.id) {
+                                                        playlistRefreshKey++
+                                                    }
+                                                    playerController.emitToast("已加入「${pl.name}」")
+                                                }.onFailure { err ->
+                                                    playerController.emitToast(err.message ?: "收藏失败")
+                                                }
+                                            }
+                                        }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AsyncImage(
+                                        model = pl.coverUrl,
+                                        contentDescription = pl.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.White.copy(alpha = 0.1f))
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(pl.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${pl.trackCount} 首", color = Color.White.copy(0.55f), fontSize = 12.sp)
+                                    }
+                                    Text("＋", color = Color.White.copy(0.75f), fontSize = 16.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 新建歌单弹窗（支持可选隐私歌单 & 携带单曲自动加入）
+        if (showCreatePlaylistSheet) {
+            var playlistName by remember { mutableStateOf("") }
+            var isPrivate by remember { mutableStateOf(false) }
+            var creating by remember { mutableStateOf(false) }
+
+            fun submitCreate() {
+                val trimmed = playlistName.trim()
+                if (trimmed.isEmpty() || creating) return
+                scope.launch {
+                    creating = true
+                    val res = repository.createPlaylist(trimmed, isPrivate)
+                    res.onSuccess { created ->
+                        val pending = pendingTrackForNewPlaylist
+                        if (pending != null && created.id > 0L) {
+                            val addRes = repository.addTrackToPlaylist(created.id, pending.id)
+                            playerController.emitToast(
+                                if (addRes.isSuccess) "已创建「${created.name}」并加入歌曲"
+                                else "已创建「${created.name}」（加入歌曲失败：${addRes.exceptionOrNull()?.message.orEmpty()}）"
+                            )
+                        } else {
+                            playerController.emitToast("已创建歌单「${created.name}」")
+                        }
+                        pendingTrackForNewPlaylist = null
+                        showCreatePlaylistSheet = false
+                    }.onFailure { err ->
+                        playerController.emitToast(err.message ?: "创建歌单失败")
+                    }
+                    creating = false
+                }
+            }
+
+            ModalBottomSheet(
+                onDismissRequest = {
+                    if (!creating) {
+                        showCreatePlaylistSheet = false
+                        pendingTrackForNewPlaylist = null
+                    }
+                },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = Color(0xF5141722),
+                contentColor = Color.White
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text("新建歌单", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    pendingTrackForNewPlaylist?.let { pending ->
+                        Text(
+                            text = "创建后将自动加入「${pending.title}」",
+                            color = Color.White.copy(0.6f),
+                            fontSize = 12.5.sp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.09f))
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                    ) {
+                        if (playlistName.isEmpty()) {
+                            Text("输入歌单名称（例如：深夜循环）", color = Color.White.copy(0.45f), fontSize = 14.sp)
+                        }
+                        BasicTextField(
+                            value = playlistName,
+                            onValueChange = { if (it.length <= 40) playlistName = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = Color.White, fontSize = 14.5.sp),
+                            cursorBrush = SolidColor(Color.White),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitCreate() }),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .clickable { isPrivate = !isPrivate }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("设为隐私歌单", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("仅自己可见，不同步到公开主页", color = Color.White.copy(0.55f), fontSize = 11.5.sp)
+                        }
+                        Switch(
+                            checked = isPrivate,
+                            onCheckedChange = { isPrivate = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = Color(0xFFFB7185)
+                            )
+                        )
+                    }
+
+                    val canSubmit = playlistName.trim().isNotEmpty() && !creating
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(if (canSubmit) Color.White else Color.White.copy(alpha = 0.25f))
+                            .clickable(enabled = canSubmit) { submitCreate() }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (creating) {
+                            CircularProgressIndicator(
+                                color = Color.Black,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Text("创建歌单", color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 多歌手合唱选择弹窗
+        artistPickerList?.let { artists ->
+            ModalBottomSheet(
+                onDismissRequest = { artistPickerList = null },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = Color(0xF5141722),
+                contentColor = Color.White
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("选择要查看的歌手", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(2.dp))
+                    artists.forEach { artist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable {
+                                    artistPickerList = null
+                                    openArtistPage(artist)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (artist.avatarUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = artist.avatarUrl,
+                                    contentDescription = artist.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Person, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = artist.name,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text("›", color = Color.White.copy(0.6f), fontSize = 18.sp)
                         }
                     }
                 }
@@ -478,7 +1169,12 @@ fun CloudPulseRoot(container: AppContainer) {
 }
 
 @Composable
-private fun ActionChip(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ActionChip(
+    label: String,
+    modifier: Modifier = Modifier,
+    textColor: Color = Color.White,
+    onClick: () -> Unit
+) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
@@ -487,6 +1183,6 @@ private fun ActionChip(label: String, modifier: Modifier = Modifier, onClick: ()
             .padding(vertical = 13.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }

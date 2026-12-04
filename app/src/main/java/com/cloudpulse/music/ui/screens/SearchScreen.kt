@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -54,14 +56,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.cloudpulse.music.data.MusicRepository
+import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.ui.components.TrackRowItem
 import com.cloudpulse.music.ui.components.formatPlayCount
 import com.cloudpulse.music.ui.components.liquidGlass
+import com.cloudpulse.music.ui.components.sizedImageUrl
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
 import com.kyant.backdrop.Backdrop
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -75,6 +81,7 @@ fun SearchScreen(
     downloadedIds: Set<Long>,
     onPlayTracks: (List<Track>, Int, String) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
+    onOpenArtist: (ArtistBrief) -> Unit,
     onTrackMoreClick: (Track) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
@@ -83,10 +90,11 @@ fun SearchScreen(
     val searchHistory by repository.observeSearchHistory().collectAsState(initial = emptyList())
 
     var query by remember { mutableStateOf("") }
-    var activeSegment by remember { mutableIntStateOf(0) } // 0 = 单曲, 1 = 歌单
+    var activeSegment by remember { mutableIntStateOf(0) } // 0 = 单曲, 1 = 歌手, 2 = 歌单
     val initialHot = remember { repository.peekHotSearchList() }
     var hotList by remember { mutableStateOf(initialHot?.data.orEmpty()) }
     var songResults by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var artistResults by remember { mutableStateOf<List<ArtistBrief>>(emptyList()) }
     var playlistResults by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
 
@@ -117,13 +125,20 @@ fun SearchScreen(
         query = k
         if (k.isEmpty()) {
             songResults = emptyList()
+            artistResults = emptyList()
             playlistResults = emptyList()
             return
         }
         scope.launch {
             searching = true
-            songResults = repository.searchSongs(k)
-            playlistResults = repository.searchPlaylists(k)
+            coroutineScope {
+                val songsJob = async { repository.searchSongs(k) }
+                val artistsJob = async { repository.searchArtists(k) }
+                val playlistsJob = async { repository.searchPlaylists(k) }
+                songResults = songsJob.await()
+                artistResults = artistsJob.await()
+                playlistResults = playlistsJob.await()
+            }
             searching = false
         }
     }
@@ -132,23 +147,24 @@ fun SearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 180.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 180.dp)
     ) {
-        item {
+        item(key = "search_title") {
             Text(
                 text = "搜索",
                 color = colors.fg,
                 fontSize = 30.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 20.dp)
             )
         }
 
         // Liquid Glass 悬浮搜索框
-        item {
+        item(key = "search_bar") {
             val boxShape = RoundedCornerShape(22.dp)
             Row(
                 modifier = Modifier
+                    .padding(bottom = 20.dp)
                     .fillMaxWidth()
                     .height(50.dp)
                     .liquidGlass(
@@ -207,8 +223,11 @@ fun SearchScreen(
         if (query.isBlank()) {
             // 搜索历史
             if (searchHistory.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item(key = "search_history") {
+                    Column(
+                        modifier = Modifier.padding(bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -243,138 +262,161 @@ fun SearchScreen(
                 }
             }
 
-            // 网易云实时热搜榜（干净无弧形白线，极细内缩直线分隔）
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("热搜榜", color = colors.fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "网易云实时",
-                                color = colors.accentRose,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.accentRose.copy(alpha = 0.16f))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                        Text("点击即搜", color = colors.fgMuted, fontSize = 12.sp)
+            // 网易云实时热搜榜（真正 LazyColumn 虚拟化懒加载）
+            item(key = "hot_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("热搜榜", color = colors.fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "网易云实时",
+                            color = colors.accentRose,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.accentRose.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
                     }
+                    Text("点击即搜", color = colors.fgMuted, fontSize = 12.sp)
+                }
+            }
 
-                    Column(
+            val shownHot = hotList.take(20)
+            if (shownHot.isEmpty()) {
+                item(key = "hot_loading") {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(26.dp))
                             .background(colors.contentSurface)
-                            .padding(8.dp)
+                            .height(96.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        if (hotList.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(96.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
-                            }
-                        } else {
-                            hotList.take(20).forEachIndexed { idx, item ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .clickable { triggerSearch(item.keyword) }
-                                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                        CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
+                    }
+                }
+            } else {
+                val lastHot = shownHot.lastIndex
+                itemsIndexed(
+                    items = shownHot,
+                    key = { idx, item -> "hot_${item.rank}_${item.keyword}_$idx" }
+                ) { idx, item ->
+                    val shape = when {
+                        lastHot == 0 -> RoundedCornerShape(26.dp)
+                        idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                        idx == lastHot -> RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(colors.contentSurface)
+                            .padding(
+                                start = 8.dp,
+                                end = 8.dp,
+                                top = if (idx == 0) 8.dp else 0.dp,
+                                bottom = if (idx == lastHot) 8.dp else 0.dp
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { triggerSearch(item.keyword) }
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = item.rank.toString(),
+                                color = if (item.rank <= 3) colors.accentRose else colors.fgMuted,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.width(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = item.rank.toString(),
-                                        color = if (item.rank <= 3) colors.accentRose else colors.fgMuted,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.width(28.dp)
+                                        text = item.keyword,
+                                        color = colors.fg,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = item.keyword,
-                                                color = colors.fg,
-                                                fontSize = 14.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (item.iconType == 1) {
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = "HOT",
-                                                    color = colors.accentRose,
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .background(colors.accentRose.copy(alpha = 0.2f))
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                            } else if (item.iconType == 2) {
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = "NEW",
-                                                    color = Color(0xFF34D399),
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .background(Color(0x2B10B981))
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                        }
-                                        if (item.content.isNotBlank()) {
-                                            Spacer(Modifier.height(2.dp))
-                                            Text(
-                                                text = item.content,
-                                                color = colors.fgMuted,
-                                                fontSize = 11.5.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    if (item.score > 0L) {
+                                    if (item.iconType == 1) {
+                                        Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = formatPlayCount(item.score),
-                                            color = colors.fgMuted,
-                                            fontSize = 11.sp
+                                            text = "HOT",
+                                            color = colors.accentRose,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(colors.accentRose.copy(alpha = 0.2f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    } else if (item.iconType == 2) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "NEW",
+                                            color = Color(0xFF34D399),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0x2B10B981))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
                                         )
                                     }
                                 }
-                                if (idx < hotList.take(20).lastIndex) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp)
-                                            .height(0.7.dp)
-                                            .background(colors.hairline)
+                                if (item.content.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = item.content,
+                                        color = colors.fgMuted,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+                            if (item.score > 0L) {
+                                Text(
+                                    text = formatPlayCount(item.score),
+                                    color = colors.fgMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        if (idx < lastHot) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .height(0.7.dp)
+                                    .background(colors.hairline)
+                            )
                         }
                     }
                 }
             }
         } else {
-            // 搜索结果分段
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("单曲", "歌单").forEachIndexed { idx, label ->
+            // 搜索结果分段：单曲 / 歌手 / 歌单
+            item(key = "search_segments") {
+                Row(
+                    modifier = Modifier.padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("单曲", "歌手", "歌单").forEachIndexed { idx, label ->
                         val active = activeSegment == idx
                         Text(
                             text = label,
@@ -391,8 +433,8 @@ fun SearchScreen(
                 }
             }
 
-            item {
-                if (searching) {
+            if (searching) {
+                item(key = "searching_spinner") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -401,78 +443,223 @@ fun SearchScreen(
                     ) {
                         CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
                     }
-                } else if (activeSegment == 0) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(colors.contentSurface)
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        if (songResults.isEmpty()) {
-                            Text(
-                                text = "未找到匹配单曲",
-                                color = colors.fgMuted,
-                                fontSize = 13.sp,
-                                modifier = Modifier
-                                    .align(Alignment.CenterHorizontally)
-                                    .padding(vertical = 32.dp)
+                }
+            } else if (activeSegment == 0) {
+                // 最佳匹配歌手直达卡片
+                artistResults.firstOrNull()?.let { topArtist ->
+                    item(key = "top_artist_${topArtist.id}") {
+                        Box(modifier = Modifier.padding(bottom = 12.dp)) {
+                            ArtistResultCard(
+                                artist = topArtist,
+                                badgeLabel = "歌手主页 ›",
+                                onClick = { onOpenArtist(topArtist) }
                             )
-                        } else {
-                            songResults.forEachIndexed { idx, track ->
-                                TrackRowItem(
-                                    track = track,
-                                    isCurrent = track.id == currentTrackId,
-                                    isDownloaded = downloadedIds.contains(track.id),
-                                    onClick = { onPlayTracks(songResults, idx, "搜索 · $query") },
-                                    onMoreClick = { onTrackMoreClick(track) }
-                                )
-                            }
+                        }
+                    }
+                }
+
+                if (songResults.isEmpty()) {
+                    item(key = "empty_songs") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(colors.contentSurface)
+                                .padding(vertical = 36.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("未找到匹配单曲", color = colors.fgMuted, fontSize = 13.sp)
                         }
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        playlistResults.forEach { pl ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(colors.contentSurface)
-                                    .clickable { onOpenPlaylist(pl) }
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AsyncImage(
-                                    model = pl.coverUrl,
-                                    contentDescription = pl.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                    val lastSong = songResults.lastIndex
+                    itemsIndexed(
+                        items = songResults,
+                        key = { idx, t -> "song_${t.id}_$idx" }
+                    ) { idx, track ->
+                        val shape = when {
+                            lastSong == 0 -> RoundedCornerShape(26.dp)
+                            idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                            idx == lastSong -> RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
+                            else -> RoundedCornerShape(0.dp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(colors.contentSurface)
+                                .padding(
+                                    start = 8.dp,
+                                    end = 8.dp,
+                                    top = if (idx == 0) 8.dp else 1.dp,
+                                    bottom = if (idx == lastSong) 8.dp else 1.dp
                                 )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = pl.name,
-                                        color = colors.fg,
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        text = "${pl.trackCount} 首 · by ${pl.creatorName}",
-                                        color = colors.fgSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                }
+                        ) {
+                            TrackRowItem(
+                                track = track,
+                                isCurrent = track.id == currentTrackId,
+                                isDownloaded = downloadedIds.contains(track.id),
+                                onClick = { onPlayTracks(songResults, idx, "搜索 · $query") },
+                                onMoreClick = { onTrackMoreClick(track) }
+                            )
+                        }
+                    }
+                }
+            } else if (activeSegment == 1) {
+                if (artistResults.isEmpty()) {
+                    item(key = "empty_artists") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(colors.contentSurface)
+                                .padding(vertical = 36.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("未找到匹配歌手", color = colors.fgMuted, fontSize = 13.sp)
+                        }
+                    }
+                } else {
+                    items(
+                        items = artistResults,
+                        key = { "artist_${it.id}" }
+                    ) { artist ->
+                        Box(modifier = Modifier.padding(bottom = 10.dp)) {
+                            ArtistResultCard(
+                                artist = artist,
+                                badgeLabel = "›",
+                                onClick = { onOpenArtist(artist) }
+                            )
+                        }
+                    }
+                }
+            } else {
+                if (playlistResults.isEmpty()) {
+                    item(key = "empty_playlists") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(colors.contentSurface)
+                                .padding(vertical = 36.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("未找到匹配歌单", color = colors.fgMuted, fontSize = 13.sp)
+                        }
+                    }
+                } else {
+                    items(
+                        items = playlistResults,
+                        key = { "pl_${it.id}" }
+                    ) { pl ->
+                        Row(
+                            modifier = Modifier
+                                .padding(bottom = 10.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(colors.contentSurface)
+                                .clickable { onOpenPlaylist(pl) }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(
+                                model = sizedImageUrl(pl.coverUrl, 240),
+                                contentDescription = pl.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pl.name,
+                                    color = colors.fg,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = "${pl.trackCount} 首 · by ${pl.creatorName}",
+                                    color = colors.fgSecondary,
+                                    fontSize = 12.sp
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ArtistResultCard(
+    artist: ArtistBrief,
+    badgeLabel: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalCloudPulseColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(colors.contentSurface)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = sizedImageUrl(artist.avatarUrl, 240),
+            contentDescription = artist.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(CircleShape)
+                .background(colors.contentActive)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = artist.name,
+                    color = colors.fg,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (artist.alias.isNotBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = artist.alias,
+                        color = colors.fgMuted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            val sub = buildList {
+                if (artist.musicSize > 0) add("${artist.musicSize} 首单曲")
+                if (artist.albumSize > 0) add("${artist.albumSize} 张专辑")
+            }.joinToString(" · ")
+            Text(
+                text = sub.ifEmpty { "查看歌手主页与专辑" },
+                color = colors.fgSecondary,
+                fontSize = 12.sp
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = badgeLabel,
+            color = colors.fgSecondary,
+            fontSize = if (badgeLabel.length == 1) 18.sp else 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
