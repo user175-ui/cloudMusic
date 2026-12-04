@@ -239,7 +239,7 @@ class NeteaseApiClient(
         return obj?.int("code") == 200
     }
 
-    // ==================== 心动模式 & 相似歌曲 ====================
+    // ==================== 心动模式、私人漫游与相似歌曲 ====================
 
     suspend fun getHeartModeTracks(songId: Long, likedPlaylistId: Long): List<Track> {
         val obj = postWeApi(
@@ -259,6 +259,45 @@ class NeteaseApiClient(
         }
     }
 
+    /**
+     * 网易云私人漫游 / 私人 FM 无限流接口（每次调用返回 3 首全新个性化推荐歌曲）。
+     */
+    suspend fun getPersonalFm(): List<Track> {
+        val obj = postWeApi("/weapi/v1/radio/get", buildJsonObject {}) ?: return emptyList()
+        val arr = obj["data"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonObject)?.let(::parseTrack) }
+    }
+
+    /**
+     * 私人漫游不喜欢 / 跳过反馈（优化后续推荐）。
+     */
+    suspend fun trashFmTrack(songId: Long): Boolean {
+        val obj = postWeApi(
+            "/weapi/radio/trash/add",
+            buildJsonObject {
+                put("songId", songId)
+                put("alg", "RT")
+                put("time", 25)
+            }
+        )
+        return obj?.int("code") == 200
+    }
+
+    /**
+     * 获取当前歌曲全站红心收藏数（如 350w+ / 800w+）。
+     */
+    suspend fun getSongRedCount(songId: Long): String? {
+        val obj = postWeApi(
+            "/weapi/song/red/count",
+            buildJsonObject { put("songId", songId) }
+        ) ?: return null
+        val data = obj["data"] as? JsonObject ?: return null
+        val countDesc = data.str("countDesc")?.takeIf { it.isNotBlank() }
+        if (countDesc != null) return countDesc
+        val count = data.long("count")
+        return if (count > 0L) formatBadgeCount(count) else null
+    }
+
     suspend fun getSimilarSongs(songId: Long): List<Track> {
         val obj = postWeApi(
             "/weapi/v1/discovery/simiSong",
@@ -270,6 +309,14 @@ class NeteaseApiClient(
         ) ?: return emptyList()
         val arr = obj["songs"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { (it as? JsonObject)?.let(::parseTrack) }
+    }
+
+    private fun formatBadgeCount(count: Long): String = when {
+        count >= 100_000L -> "${count / 10_000L}w+"
+        count >= 10_000L -> "%.1fw+".format(count / 10_000.0).replace(".0w+", "w+")
+        count >= 1_000L -> "999+"
+        count > 0L -> count.toString()
+        else -> ""
     }
 
     // ==================== 音频直链、双语歌词、热评 ====================

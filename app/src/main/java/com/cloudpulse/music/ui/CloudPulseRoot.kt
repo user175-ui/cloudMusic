@@ -1,5 +1,6 @@
 package com.cloudpulse.music.ui
 
+import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,9 +38,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.cloudpulse.music.AppContainer
 import com.cloudpulse.music.data.local.GlassThemeMode
 import com.cloudpulse.music.data.model.AudioQuality
@@ -52,6 +56,7 @@ import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.screens.DiscoverScreen
 import com.cloudpulse.music.ui.screens.DownloadsScreen
 import com.cloudpulse.music.ui.screens.FullPlayerScreen
+import com.cloudpulse.music.ui.screens.HeartTabScreen
 import com.cloudpulse.music.ui.screens.LibraryScreen
 import com.cloudpulse.music.ui.screens.ListeningStatsScreen
 import com.cloudpulse.music.ui.screens.LoginSheetContent
@@ -117,6 +122,20 @@ fun CloudPulseRoot(container: AppContainer) {
 
     CloudPulseTheme(themeMode = themeMode) {
         val colors = LocalCloudPulseColors.current
+        val isHeartPageVisible = activeTab == MainTab.HEART && subRoute == null
+        val isDarkScreen = colors.isDark || isHeartPageVisible || fullPlayerOpen
+
+        // 动态适配状态栏文字/图标颜色（深色背景、心动页、全屏播放页一律纯白图标）
+        val view = LocalView.current
+        if (!view.isInEditMode) {
+            SideEffect {
+                val window = (view.context as? Activity)?.window ?: return@SideEffect
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !isDarkScreen
+                controller.isAppearanceLightNavigationBars = !isDarkScreen
+            }
+        }
+
         val bgBackdrop = rememberLayerBackdrop {
             drawRect(colors.background)
             drawContent()
@@ -159,7 +178,11 @@ fun CloudPulseRoot(container: AppContainer) {
                             downloadedIds = downloadedIds,
                             onBack = { subRoute = null },
                             onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
-                            onStartHeartMode = { playerController.startHeartMode() },
+                            onStartHeartMode = {
+                                subRoute = null
+                                activeTab = MainTab.HEART
+                                playerController.startHeartMode()
+                            },
                             onTrackMoreClick = { actionTrack = it }
                         )
 
@@ -194,6 +217,32 @@ fun CloudPulseRoot(container: AppContainer) {
                     }
                 } else {
                     when (activeTab) {
+                        MainTab.HEART -> HeartTabScreen(
+                            backdrop = bgBackdrop,
+                            playerState = playerState,
+                            fluidColors = fluidColors,
+                            audioQuality = audioQuality,
+                            showTranslation = showTranslation,
+                            likedIds = likedIds,
+                            downloadedIds = downloadedIds,
+                            downloadingIds = downloadingIds,
+                            repository = repository,
+                            preferences = preferences,
+                            playerController = playerController,
+                            onToggleLike = { trackId ->
+                                if (userProfile == null) {
+                                    showLoginSheet = true
+                                } else {
+                                    scope.launch {
+                                        repository.toggleLike(trackId)
+                                        playerController.emitToast(
+                                            if (repository.likedTrackIds.value.contains(trackId)) "已加入「我喜欢的音乐」" else "已取消红心"
+                                        )
+                                    }
+                                }
+                            }
+                        )
+
                         MainTab.DISCOVER -> DiscoverScreen(
                             backdrop = bgBackdrop,
                             repository = repository,
@@ -205,7 +254,10 @@ fun CloudPulseRoot(container: AppContainer) {
                                 searchAutoFocus = true
                             },
                             onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
-                            onStartHeartMode = { playerController.startHeartMode() },
+                            onStartHeartMode = {
+                                activeTab = MainTab.HEART
+                                playerController.startHeartMode()
+                            },
                             onOpenPlaylist = { subRoute = SubRoute.PlaylistDetail(it, false) },
                             onTrackMoreClick = { actionTrack = it },
                             onRequireLogin = { showLoginSheet = true }
@@ -232,14 +284,17 @@ fun CloudPulseRoot(container: AppContainer) {
                             onOpenDownloads = { subRoute = SubRoute.Downloads },
                             onOpenSettings = { subRoute = SubRoute.Settings },
                             onOpenLikedPlaylist = { pl -> subRoute = SubRoute.PlaylistDetail(pl, true) },
-                            onStartHeartMode = { playerController.startHeartMode() },
+                            onStartHeartMode = {
+                                activeTab = MainTab.HEART
+                                playerController.startHeartMode()
+                            },
                             onOpenPlaylist = { pl -> subRoute = SubRoute.PlaylistDetail(pl, false) }
                         )
                     }
                 }
             }
 
-            // 悬浮控制层：分离式 Liquid Glass 双胶囊（悬浮迷你播放条 + 果冻滑动三 Tab 导航栏）
+            // 悬浮控制层：分离式 Liquid Glass 双胶囊（心动页隐藏迷你播放条，仅保留四图标果冻导航）
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -249,7 +304,7 @@ fun CloudPulseRoot(container: AppContainer) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 val playingTrack = playerState.currentTrack
-                if (playingTrack != null) {
+                if (playingTrack != null && !isHeartPageVisible) {
                     val dur = playerState.durationMs.coerceAtLeast(1L)
                     LiquidMiniPlayerBar(
                         backdrop = mainBackdrop,
@@ -281,7 +336,8 @@ fun CloudPulseRoot(container: AppContainer) {
                     onSelectTab = { tab ->
                         activeTab = tab
                         subRoute = null
-                    }
+                    },
+                    forceDarkStyle = isHeartPageVisible
                 )
             }
 

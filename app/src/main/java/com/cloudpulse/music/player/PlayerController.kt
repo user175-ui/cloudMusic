@@ -31,6 +31,11 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+enum class HeartSubMode(val label: String) {
+    HEART("心动"),
+    PERSONAL_FM("私人漫游")
+}
+
 data class PlayerUiState(
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
@@ -41,7 +46,12 @@ data class PlayerUiState(
     val playMode: PlayMode = PlayMode.LOOP,
     val sourceLabel: String = "云澜音乐",
     val isTrial: Boolean = false,
-    val lyrics: List<LyricLine> = emptyList()
+    val lyrics: List<LyricLine> = emptyList(),
+    val redCountLabel: String = "",
+    val commentCountLabel: String = "",
+    val isInfiniteHeartStream: Boolean = false,
+    val heartSubMode: HeartSubMode = HeartSubMode.HEART,
+    val isLoadingHeartStream: Boolean = false
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
 }
@@ -64,6 +74,7 @@ class PlayerController(
 
     private var mediaController: MediaController? = null
     private var loadJob: Job? = null
+    private var refillJob: Job? = null
     private var accumulatedListenSec = 0L
 
     private val playerListener = object : Player.Listener {
@@ -147,7 +158,8 @@ class PlayerController(
         tracks: List<Track>,
         startIndex: Int = 0,
         sourceLabel: String = "正在播放",
-        modeOverride: PlayMode? = null
+        modeOverride: PlayMode? = null,
+        infiniteHeartStream: Boolean = false
     ) {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
@@ -156,7 +168,8 @@ class PlayerController(
                 queue = tracks,
                 currentIndex = safeIdx,
                 sourceLabel = sourceLabel,
-                playMode = modeOverride ?: if (it.playMode == PlayMode.HEART) PlayMode.LOOP else it.playMode
+                playMode = modeOverride ?: if (it.playMode == PlayMode.HEART) PlayMode.LOOP else it.playMode,
+                isInfiniteHeartStream = infiniteHeartStream
             )
         }
         loadAndPlayIndex(safeIdx)
@@ -189,31 +202,113 @@ class PlayerController(
     }
 
     fun startHeartMode(seedTrack: Track? = null) {
+        startInfiniteHeartStream(subMode = HeartSubMode.HEART, forceRefresh = true, seedTrack = seedTrack)
+    }
+
+    /**
+     * 启动或切换「心动 / 私人漫游」无限推歌流，并自动支持队尾静默续杯。
+     */
+    fun startInfiniteHeartStream(
+        subMode: HeartSubMode = _uiState.value.heartSubMode,
+        forceRefresh: Boolean = false,
+        seedTrack: Track? = null
+    ) {
+        val current = _uiState.value
+        if (!forceRefresh && current.isInfiniteHeartStream && current.heartSubMode == subMode && current.queue.isNotEmpty()) {
+            return
+        }
         scope.launch {
-            val seed = seedTrack ?: _uiState.value.currentTrack
-            val likedPid = repository.getLikedPlaylistId()
-            if (likedPid == null) {
-                emitToast("请先登录网易云账号以使用心动模式")
-                return@launch
-            }
-            val actualSeedId = seed?.id ?: repository.likedTrackIds.value.firstOrNull()
-            if (actualSeedId == null) {
-                emitToast("红心歌单为空，先喜欢一首歌吧")
-                return@launch
-            }
-            emitToast("正在为你生成心动模式队列…")
-            val heartTracks = repository.getHeartModeTracks(actualSeedId)
-            if (heartTracks.isEmpty()) {
-                emitToast("暂时无法获取心动队列，请稍后重试")
+            _uiState.update { it.copy(heartSubMode = subMode, isLoadingHeartStream = true) }
+            val fetched = fetchHeartStreamBatch(subMode, seedTrack?.id)
+            _uiState.update { it.copy(isLoadingHeartStream = false) }
+            if (fetched.isEmpty()) {
+                emitToast("暂时无法拉取推荐流，请检查网络或登录状态")
                 return@launch
             }
             playQueue(
-                tracks = heartTracks,
+                tracks = fetched,
                 startIndex = 0,
-                sourceLabel = "正在播放 · 心动模式",
-                modeOverride = PlayMode.HEART
+                sourceLabel = if (subMode == HeartSubMode.HEART) "心动模式" else "私人漫游",
+                modeOverride = PlayMode.HEART,
+                infiniteHeartStream = true
             )
-            emitToast("已开启网易云心动模式")
+        }
+    }
+
+    fun dislikeCurrentAndNext() {
+        val cur = _uiState.value.currentTrack ?: return
+        scope.launch {
+            repository.trashFmTrack(cur.id)
+        }
+        emitToast("已跳过并优化后续推歌")
+        playNext()
+    }
+
+    private suspend fun fetchHeartStreamBatch(subMode: HeartSubMode, explicitSeedId: Long?): List<Track> {
+        val result = LinkedHashMap<Long, Track>()
+        val isLoggedIn = repository.isLoggedIn()
+
+        if (isLoggedIn) {
+            if (subMode == HeartSubMode.PERSONAL_FM) {
+                // 私人漫游每次返回 3 首，连拉 3 轮组成顺滑缓冲池
+                repeat(3) {
+                    repository.getPersonalFmTracks().forEach { result[it.id] = it }
+                }
+            } else {
+                val seedId = explicitSeedId
+                    ?: _uiState.value.currentTrack?.id
+                    ?: repository.likedTrackIds.value.randomOrNull()
+                if (seedId != null) {
+                    repository.getHeartModeTracks(seedId).forEach { result[it.id] = it }
+                }
+                // 若心动队列不足，无缝补入私人漫游
+                if (result.size < 8) {
+                    repeat(2) {
+                        repository.getPersonalFmTracks().forEach { result[it.id] = it }
+                    }
+                }
+            }
+        }
+
+        // 未登录或接口空返回时的兜底无限流：相似歌曲接力 / 精选推荐歌单
+        if (result.isEmpty()) {
+            val seed = explicitSeedId ?: _uiState.value.currentTrack?.id
+            if (seed != null) {
+                repository.getSimilarSongs(seed).forEach { result[it.id] = it }
+            }
+            if (result.isEmpty()) {
+                val playlists = repository.getPersonalizedPlaylists()
+                val randomPl = playlists.randomOrNull()
+                if (randomPl != null) {
+                    repository.getPlaylistTracks(randomPl.id).shuffled().take(20)
+                        .forEach { result[it.id] = it }
+                }
+            }
+        }
+        return result.values.toList()
+    }
+
+    private fun maybeRefillInfiniteStream() {
+        val st = _uiState.value
+        if (!st.isInfiniteHeartStream) return
+        val remaining = st.queue.size - 1 - st.currentIndex
+        if (remaining > 4 || refillJob?.isActive == true) return
+
+        refillJob = scope.launch {
+            val existingIds = _uiState.value.queue.map { it.id }.toSet()
+            val batch = fetchHeartStreamBatch(st.heartSubMode, st.currentTrack?.id)
+            val fresh = batch.filterNot { existingIds.contains(it.id) }
+            val curTrack = st.currentTrack
+            if (fresh.isNotEmpty()) {
+                _uiState.update { it.copy(queue = it.queue + fresh) }
+            } else if (curTrack != null) {
+                // 二级相似歌曲续杯，确保真正无限往下推不断流
+                val simi = repository.getSimilarSongs(curTrack.id)
+                    .filterNot { existingIds.contains(it.id) }
+                if (simi.isNotEmpty()) {
+                    _uiState.update { it.copy(queue = it.queue + simi) }
+                }
+            }
         }
     }
 
@@ -314,15 +409,33 @@ class PlayerController(
                     positionMs = resumePositionMs,
                     durationMs = track.durationMs,
                     lyrics = emptyList(),
-                    isTrial = false
+                    isTrial = false,
+                    redCountLabel = "",
+                    commentCountLabel = ""
                 )
             }
 
-            // 异步拉取双语歌词
+            // 无限心动推歌队尾自动静默续杯
+            maybeRefillInfiniteStream()
+
+            // 异步并发拉取：双语歌词 + 全站红心收藏数 + 评论总数
             launch {
                 val parsedLyrics = repository.getLyric(track.id)
                 if (_uiState.value.currentTrack?.id == track.id) {
                     _uiState.update { it.copy(lyrics = parsedLyrics) }
+                }
+            }
+            launch {
+                val redCount = repository.getSongRedCount(track.id).orEmpty()
+                if (_uiState.value.currentTrack?.id == track.id) {
+                    _uiState.update { it.copy(redCountLabel = redCount) }
+                }
+            }
+            launch {
+                val (_, totalComments) = repository.getSongComments(track.id)
+                val formatted = formatCompactCount(totalComments)
+                if (_uiState.value.currentTrack?.id == track.id) {
+                    _uiState.update { it.copy(commentCountLabel = formatted) }
                 }
             }
 
@@ -371,5 +484,13 @@ class PlayerController(
 
     fun emitToast(msg: String) {
         _toastEvents.tryEmit(msg)
+    }
+
+    private fun formatCompactCount(count: Long): String = when {
+        count >= 100_000L -> "${count / 10_000L}w+"
+        count >= 10_000L -> "%.1fw+".format(count / 10_000.0).replace(".0w+", "w+")
+        count >= 1_000L -> "999+"
+        count > 0L -> count.toString()
+        else -> ""
     }
 }

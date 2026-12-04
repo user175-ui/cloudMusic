@@ -81,6 +81,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class MainTab(val title: String, val icon: ImageVector) {
+    HEART("心动", Icons.Rounded.Favorite),
     DISCOVER("发现", Icons.Rounded.Explore),
     SEARCH("搜索", Icons.Rounded.Search),
     LIBRARY("音乐库", Icons.Rounded.LibraryMusic)
@@ -288,12 +289,11 @@ fun LiquidMiniPlayerBar(
                     .clickable(onClick = onTogglePlay),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = "播放/暂停",
-                    tint = colors.primaryBtnFg,
-                    modifier = Modifier.size(20.dp)
-                )
+                if (isPlaying) {
+                    RoundedPauseIcon(tint = colors.primaryBtnFg, size = 18.dp)
+                } else {
+                    RoundedPlayIcon(tint = colors.primaryBtnFg, size = 18.dp)
+                }
             }
         }
 
@@ -319,14 +319,15 @@ fun LiquidMiniPlayerBar(
 }
 
 /**
- * WWDC 2025 风格「果冻滑动」Liquid Glass 底部三 Tab 导航栏（发现 → 搜索 → 音乐库）。
- * 支持点击果冻弹簧回弹 + 手指按住左右拖动实时拉长变形与松手吸附。
+ * WWDC 2025 风格「果冻滑动」Liquid Glass 底部四 Tab 纯图标导航栏（心动 → 发现 → 搜索 → 音乐库）。
+ * 纯图案无文字，心动图标与其他三个保持统一单色风格；支持点击果冻弹簧回弹 + 手指按住左右拖动吸附。
  */
 @Composable
 fun LiquidJellyBottomNavBar(
     backdrop: Backdrop,
     activeTab: MainTab,
     onSelectTab: (MainTab) -> Unit,
+    forceDarkStyle: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCloudPulseColors.current
@@ -334,6 +335,11 @@ fun LiquidJellyBottomNavBar(
     val density = LocalDensity.current
     val tabs = MainTab.entries
     val barShape = RoundedCornerShape(32.dp)
+
+    val activeIconColor = if (forceDarkStyle) Color.White else colors.fg
+    val inactiveIconColor = if (forceDarkStyle) Color.White.copy(alpha = 0.55f) else colors.fgMuted
+    val barTint = if (forceDarkStyle) Color(0x4D181B24) else colors.glassSurfaceTint
+    val dropTint = if (forceDarkStyle) Color(0x3DFFFFFF) else colors.glassLensTint
 
     val activeIndex = tabs.indexOf(activeTab).coerceAtLeast(0)
     val blobOffsetFraction = remember { Animatable(activeIndex.toFloat()) }
@@ -345,7 +351,7 @@ fun LiquidJellyBottomNavBar(
             blobOffsetFraction.animateTo(
                 targetValue = activeIndex.toFloat(),
                 animationSpec = spring(
-                    dampingRatio = 0.56f, // Q 弹果冻回弹
+                    dampingRatio = 0.56f,
                     stiffness = Spring.StiffnessMediumLow
                 )
             )
@@ -355,10 +361,11 @@ fun LiquidJellyBottomNavBar(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(60.dp)
             .liquidGlass(
                 backdrop = backdrop,
                 shape = barShape,
+                surfaceTint = barTint,
                 blurRadiusPx = 20f,
                 refractionHeightPx = 26f,
                 refractionAmountPx = 50f
@@ -384,14 +391,14 @@ fun LiquidJellyBottomNavBar(
                 .liquidGlass(
                     backdrop = backdrop,
                     shape = CircleShape,
-                    surfaceTint = colors.glassLensTint,
+                    surfaceTint = dropTint,
                     blurRadiusPx = 8f,
                     refractionHeightPx = 18f,
                     refractionAmountPx = 36f
                 )
         )
 
-        // 三 Tab 交互层（支持点击 + 横向拖拽果冻滑动）
+        // 四 Tab 纯图标交互层（点击 + 横向拖拽果冻滑动）
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -437,27 +444,19 @@ fun LiquidJellyBottomNavBar(
         ) {
             tabs.forEachIndexed { idx, tab ->
                 val isSelected = blobOffsetFraction.value.roundToInt().coerceIn(0, tabs.lastIndex) == idx
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(CircleShape)
                         .clickable { onSelectTab(tab) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = tab.title,
-                        tint = if (isSelected) colors.fg else colors.fgMuted,
-                        modifier = Modifier.size(21.dp)
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = tab.title,
-                        color = if (isSelected) colors.fg else colors.fgMuted,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        tint = if (isSelected) activeIconColor else inactiveIconColor,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }

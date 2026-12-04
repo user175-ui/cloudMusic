@@ -137,6 +137,12 @@ class MusicRepository(
         return api.getHeartModeTracks(seedTrackId, likedPid)
     }
 
+    suspend fun getPersonalFmTracks(): List<Track> = api.getPersonalFm()
+
+    suspend fun trashFmTrack(trackId: Long): Boolean = api.trashFmTrack(trackId)
+
+    suspend fun getSongRedCount(trackId: Long): String? = api.getSongRedCount(trackId)
+
     suspend fun getSimilarSongs(trackId: Long): List<Track> = api.getSimilarSongs(trackId)
 
     suspend fun resolvePlayableSource(track: Track, quality: AudioQuality): TrackUrlInfo {
