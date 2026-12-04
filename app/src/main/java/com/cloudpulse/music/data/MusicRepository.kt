@@ -4,10 +4,12 @@ import com.cloudpulse.music.data.api.NeteaseApiClient
 import com.cloudpulse.music.data.api.PersistentCookieJar
 import com.cloudpulse.music.data.local.DailyListenStatEntity
 import com.cloudpulse.music.data.local.MusicDao
+import com.cloudpulse.music.data.local.PageCacheStore
 import com.cloudpulse.music.data.local.RecentPlayEntity
 import com.cloudpulse.music.data.local.SearchHistoryEntity
 import com.cloudpulse.music.data.local.TrackDownloadManager
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.DiscoverSnapshot
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.LyricLine
 import com.cloudpulse.music.data.model.PlayRecordItem
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 import java.time.LocalDate
 
@@ -29,8 +32,18 @@ class MusicRepository(
     private val api: NeteaseApiClient,
     private val cookieJar: PersistentCookieJar,
     private val dao: MusicDao,
-    val downloadManager: TrackDownloadManager
+    val downloadManager: TrackDownloadManager,
+    private val pageCache: PageCacheStore
 ) {
+    companion object {
+        private const val DISCOVER_TTL_MS = 15L * 60L * 1000L
+        private const val HOT_SEARCH_TTL_MS = 15L * 60L * 1000L
+        private const val PLAYLIST_TTL_MS = 10L * 60L * 1000L
+        private const val PLAY_RECORD_TTL_MS = 10L * 60L * 1000L
+        private const val KEY_DISCOVER_USER = "discover_user"
+        private const val KEY_DISCOVER_GUEST = "discover_guest"
+        private const val KEY_HOT_SEARCH = "hot_search"
+    }
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
     val userProfile: StateFlow<UserProfile?> = _userProfile.asStateFlow()
 
@@ -98,16 +111,93 @@ class MusicRepository(
         _userProfile.value = null
         _likedTrackIds.value = emptySet()
         _userPlaylists.value = emptyList()
+        pageCache.clearKeys(KEY_DISCOVER_USER)
+        pageCache.clearPrefix("play_record_")
     }
 
     fun getLikedPlaylistId(): Long? =
         _userPlaylists.value.firstOrNull { it.specialType == 5 }?.id
             ?: _userPlaylists.value.firstOrNull { it.isMine }?.id
 
+    private fun discoverCacheKey(isLoggedIn: Boolean): String =
+        if (isLoggedIn) KEY_DISCOVER_USER else KEY_DISCOVER_GUEST
+
+    /** 同步读取发现页内存缓存（切 Tab 返回时首帧零延迟渲染）。 */
+    fun peekDiscoverCache(isLoggedIn: Boolean): PageCacheStore.SnapshotResult<DiscoverSnapshot>? =
+        pageCache.peekMemory(discoverCacheKey(isLoggedIn), DISCOVER_TTL_MS)
+
+    /** 优先内存、其次磁盘快照恢复发现页（冷启动秒开）。 */
+    suspend fun loadDiscoverSnapshot(isLoggedIn: Boolean): PageCacheStore.SnapshotResult<DiscoverSnapshot>? =
+        pageCache.loadSnapshot(discoverCacheKey(isLoggedIn), DISCOVER_TTL_MS, DiscoverSnapshot.serializer())
+
+    /** 拉取发现页最新数据并写回内存 + 磁盘缓存；断网返回空时不冲掉旧缓存。 */
+    suspend fun refreshDiscoverData(isLoggedIn: Boolean, forceRefresh: Boolean = false): DiscoverSnapshot {
+        val key = discoverCacheKey(isLoggedIn)
+        if (!forceRefresh) {
+            pageCache.peekMemory<DiscoverSnapshot>(key, DISCOVER_TTL_MS)
+                ?.takeIf { it.isFresh }
+                ?.let { return it.data }
+        }
+        val playlists = api.getPersonalizedPlaylists()
+        val dailySongs = if (isLoggedIn) {
+            api.getDailyRecommendSongs()
+        } else {
+            playlists.firstOrNull()?.let { getPlaylistTracks(it.id, forceRefresh = forceRefresh).take(12) }.orEmpty()
+        }
+        val fallback = pageCache.peekMemory<DiscoverSnapshot>(key, DISCOVER_TTL_MS)?.data
+        val merged = DiscoverSnapshot(
+            playlists = playlists.ifEmpty { fallback?.playlists.orEmpty() },
+            dailySongs = dailySongs.ifEmpty { fallback?.dailySongs.orEmpty() }
+        )
+        if (merged.playlists.isNotEmpty() || merged.dailySongs.isNotEmpty()) {
+            pageCache.put(key, merged, DiscoverSnapshot.serializer())
+        }
+        return merged
+    }
+
     suspend fun getDailyRecommendSongs(): List<Track> = api.getDailyRecommendSongs()
     suspend fun getPersonalizedPlaylists(): List<Playlist> = api.getPersonalizedPlaylists()
-    suspend fun getPlaylistTracks(playlistId: Long): List<Track> = api.getPlaylistTracks(playlistId)
-    suspend fun getHotSearchList(): List<HotSearchItem> = api.getHotSearchList()
+
+    fun peekPlaylistTracks(playlistId: Long): PageCacheStore.SnapshotResult<List<Track>>? =
+        pageCache.peekMemory("playlist_$playlistId", PLAYLIST_TTL_MS)
+
+    suspend fun loadPlaylistTracksSnapshot(playlistId: Long): PageCacheStore.SnapshotResult<List<Track>>? =
+        pageCache.loadSnapshot("playlist_$playlistId", PLAYLIST_TTL_MS, ListSerializer(Track.serializer()))
+
+    suspend fun getPlaylistTracks(playlistId: Long, forceRefresh: Boolean = false): List<Track> {
+        val key = "playlist_$playlistId"
+        if (!forceRefresh) {
+            pageCache.peekMemory<List<Track>>(key, PLAYLIST_TTL_MS)
+                ?.takeIf { it.isFresh }
+                ?.let { return it.data }
+        }
+        val fresh = api.getPlaylistTracks(playlistId)
+        if (fresh.isNotEmpty()) {
+            pageCache.put(key, fresh, ListSerializer(Track.serializer()))
+            return fresh
+        }
+        return pageCache.peekMemory<List<Track>>(key, PLAYLIST_TTL_MS)?.data.orEmpty()
+    }
+
+    fun peekHotSearchList(): PageCacheStore.SnapshotResult<List<HotSearchItem>>? =
+        pageCache.peekMemory(KEY_HOT_SEARCH, HOT_SEARCH_TTL_MS)
+
+    suspend fun loadHotSearchSnapshot(): PageCacheStore.SnapshotResult<List<HotSearchItem>>? =
+        pageCache.loadSnapshot(KEY_HOT_SEARCH, HOT_SEARCH_TTL_MS, ListSerializer(HotSearchItem.serializer()))
+
+    suspend fun getHotSearchList(forceRefresh: Boolean = false): List<HotSearchItem> {
+        if (!forceRefresh) {
+            pageCache.peekMemory<List<HotSearchItem>>(KEY_HOT_SEARCH, HOT_SEARCH_TTL_MS)
+                ?.takeIf { it.isFresh }
+                ?.let { return it.data }
+        }
+        val fresh = api.getHotSearchList()
+        if (fresh.isNotEmpty()) {
+            pageCache.put(KEY_HOT_SEARCH, fresh, ListSerializer(HotSearchItem.serializer()))
+            return fresh
+        }
+        return pageCache.peekMemory<List<HotSearchItem>>(KEY_HOT_SEARCH, HOT_SEARCH_TTL_MS)?.data.orEmpty()
+    }
 
     suspend fun searchSongs(keyword: String): List<Track> {
         saveSearchHistory(keyword)
@@ -128,9 +218,34 @@ class MusicRepository(
 
     suspend fun clearSearchHistory() = dao.clearSearchHistory()
 
-    suspend fun getUserPlayRecord(type: Int): List<PlayRecordItem> {
+    fun peekUserPlayRecord(type: Int): PageCacheStore.SnapshotResult<List<PlayRecordItem>>? {
+        val uid = _userProfile.value?.userId ?: return null
+        return pageCache.peekMemory("play_record_${uid}_$type", PLAY_RECORD_TTL_MS)
+    }
+
+    suspend fun loadUserPlayRecordSnapshot(type: Int): PageCacheStore.SnapshotResult<List<PlayRecordItem>>? {
+        val uid = _userProfile.value?.userId ?: return null
+        return pageCache.loadSnapshot(
+            "play_record_${uid}_$type",
+            PLAY_RECORD_TTL_MS,
+            ListSerializer(PlayRecordItem.serializer())
+        )
+    }
+
+    suspend fun getUserPlayRecord(type: Int, forceRefresh: Boolean = false): List<PlayRecordItem> {
         val uid = _userProfile.value?.userId ?: return emptyList()
-        return api.getUserPlayRecord(uid, type)
+        val key = "play_record_${uid}_$type"
+        if (!forceRefresh) {
+            pageCache.peekMemory<List<PlayRecordItem>>(key, PLAY_RECORD_TTL_MS)
+                ?.takeIf { it.isFresh }
+                ?.let { return it.data }
+        }
+        val fresh = api.getUserPlayRecord(uid, type)
+        if (fresh.isNotEmpty()) {
+            pageCache.put(key, fresh, ListSerializer(PlayRecordItem.serializer()))
+            return fresh
+        }
+        return pageCache.peekMemory<List<PlayRecordItem>>(key, PLAY_RECORD_TTL_MS)?.data.orEmpty()
     }
 
     suspend fun toggleLike(trackId: Long): Boolean {

@@ -8,11 +8,8 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -28,16 +25,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import java.io.File
 
 /**
- * 后台常驻媒体播放服务：支持锁屏与通知栏媒体卡片、蓝牙耳机上下首切歌、多音源共存与边播边存。
+ * 后台常驻媒体播放服务：支持锁屏与通知栏媒体卡片、蓝牙耳机上下首切歌、多音源共存与动态上限边播边存。
  */
 class PlaybackService : MediaSessionService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
-    private var simpleCache: SimpleCache? = null
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -52,18 +47,24 @@ class PlaybackService : MediaSessionService() {
         notificationProvider.setSmallIcon(R.drawable.ic_notification_music)
         setMediaNotificationProvider(notificationProvider)
 
-        val cacheDir = File(cacheDir, "exo_audio_cache").apply { mkdirs() }
-        val evictor = LeastRecentlyUsedCacheEvictor(512L * 1024L * 1024L)
-        val dbProvider = StandaloneDatabaseProvider(this)
-        simpleCache = SimpleCache(cacheDir, evictor, dbProvider)
+        val audioCacheManager = app.container.audioCacheManager
 
         // 使用不带登录 Cookie 的媒体客户端拉取音频 CDN
         val okhttpFactory = OkHttpDataSource.Factory(app.container.mediaHttpClient)
         val upstreamFactory = DefaultDataSource.Factory(this, okhttpFactory)
         val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(simpleCache!!)
+            .setCache(audioCacheManager.simpleCache)
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        // 监听设置页「边播边存上限」(512MB / 1G / 3G / 5G)，实时更新缓存淘汰阈值
+        serviceScope.launch {
+            app.container.preferences.audioCacheLimit
+                .distinctUntilChanged()
+                .collect { limit ->
+                    audioCacheManager.updateMaxBytes(limit.maxBytes)
+                }
+        }
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -164,8 +165,6 @@ class PlaybackService : MediaSessionService() {
             release()
         }
         mediaSession = null
-        simpleCache?.release()
-        simpleCache = null
         super.onDestroy()
     }
 }

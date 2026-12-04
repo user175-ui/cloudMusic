@@ -4,18 +4,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- 纯黑极简云朵主体（平整闭合底边，居中适配 Android 自适应安全区） -->
     <path
-        android:fillColor="#0E1324"
-        android:pathData="M0,0h108v108h-108z" />
-    <path
-        android:fillColor="#38BDF8"
-        android:fillAlpha="0.35"
-        android:pathData="M34,54m-26,0a26,26 0,1 1,52 0a26,26 0,1 1,-52 0" />
-    <path
-        android:fillColor="#818CF8"
-        android:fillAlpha="0.45"
-        android:pathData="M70,58m-24,0a24,24 0,1 1,48 0a24,24 0,1 1,-48 0" />
+        android:fillColor="#0D0D10"
+        android:pathData="M36.6,72.6 C30.83,72.6 26.16,67.93 26.16,62.16 C26.16,57.46 29.25,53.5 33.51,52.2 C33.9,46.76 38.43,42.5 43.82,42.5 C44.87,42.5 45.87,42.67 46.82,42.98 C49.26,38.32 54.13,35.19 59.74,35.19 C67.31,35.19 73.31,41.19 73.31,48.76 C73.31,50.07 73.12,51.33 72.77,52.52 C78.06,53.33 81.84,57.33 81.84,62.59 C81.84,68.12 77.36,72.6 71.84,72.6 L36.6,72.6 Z" />
+    <!-- 内部白色负空间：音符符头 -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M62,33v27.2c-1.5,-0.9 -3.3,-1.4 -5.2,-1.4 -5.4,0 -9.8,4.1 -9.8,9.1s4.4,9.1 9.8,9.1 9.8,-4.1 9.8,-9.1V43h11V33H62z" />
+        android:pathData="M51.93,60.9 C52.61,62.59 51.29,64.72 48.97,65.66 C46.66,66.6 44.23,65.98 43.54,64.29 C42.86,62.6 44.18,60.47 46.5,59.53 C48.81,58.59 51.25,59.21 51.93,60.9 Z" />
+    <!-- 内部白色负空间：音符杆与声波律动曲线 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M51.56,61.99 L51.56,46.33 C51.56,46.33 55.3,47.72 57.13,53.11 C58.87,58.25 59.74,63.38 62.87,63.38 C65.83,63.38 66.53,57.29 69.49,57.29 C71.92,57.29 72.7,60.25 75.58,60.25 L82.54,60.25" />
 </vector>

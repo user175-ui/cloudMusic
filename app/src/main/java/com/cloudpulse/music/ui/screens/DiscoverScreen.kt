@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -31,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +52,7 @@ import com.cloudpulse.music.ui.components.formatPlayCount
 import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
 import com.kyant.backdrop.Backdrop
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @Composable
@@ -67,19 +70,32 @@ fun DiscoverScreen(
     onRequireLogin: () -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
-    var dailySongs by remember { mutableStateOf<List<Track>>(emptyList()) }
-    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    val initialMem = remember(isLoggedIn) { repository.peekDiscoverCache(isLoggedIn) }
+    var dailySongs by remember(isLoggedIn) { mutableStateOf(initialMem?.data?.dailySongs.orEmpty()) }
+    var playlists by remember(isLoggedIn) { mutableStateOf(initialMem?.data?.playlists.orEmpty()) }
+    var loading by remember(isLoggedIn) { mutableStateOf(initialMem == null) }
+    var manualRefreshing by remember { mutableStateOf(false) }
 
     LaunchedEffect(isLoggedIn) {
-        loading = true
-        playlists = repository.getPersonalizedPlaylists()
-        dailySongs = if (isLoggedIn) {
-            repository.getDailyRecommendSongs()
+        val mem = repository.peekDiscoverCache(isLoggedIn)
+        if (mem != null) {
+            playlists = mem.data.playlists
+            dailySongs = mem.data.dailySongs
+            loading = false
+            if (mem.isFresh) return@LaunchedEffect
         } else {
-            // 游客模式下用精选首张歌单的热门曲目作为发现试听推荐
-            playlists.firstOrNull()?.let { repository.getPlaylistTracks(it.id).take(12) }.orEmpty()
+            val disk = repository.loadDiscoverSnapshot(isLoggedIn)
+            if (disk != null) {
+                playlists = disk.data.playlists
+                dailySongs = disk.data.dailySongs
+                loading = false
+                if (disk.isFresh) return@LaunchedEffect
+            }
         }
+        val latest = repository.refreshDiscoverData(isLoggedIn, forceRefresh = true)
+        playlists = latest.playlists
+        dailySongs = latest.dailySongs
         loading = false
     }
 
@@ -115,26 +131,67 @@ fun DiscoverScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .liquidGlass(
-                            backdrop = backdrop,
-                            shape = CircleShape,
-                            blurRadiusPx = 16f,
-                            refractionHeightPx = 18f,
-                            refractionAmountPx = 36f
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .liquidGlass(
+                                backdrop = backdrop,
+                                shape = CircleShape,
+                                blurRadiusPx = 16f,
+                                refractionHeightPx = 18f,
+                                refractionAmountPx = 36f
+                            )
+                            .clip(CircleShape)
+                            .clickable(enabled = !manualRefreshing) {
+                                scope.launch {
+                                    manualRefreshing = true
+                                    val latest = repository.refreshDiscoverData(isLoggedIn, forceRefresh = true)
+                                    playlists = latest.playlists
+                                    dailySongs = latest.dailySongs
+                                    loading = false
+                                    manualRefreshing = false
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (manualRefreshing) {
+                            CircularProgressIndicator(
+                                color = colors.fg,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新发现页",
+                                tint = colors.fg,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .liquidGlass(
+                                backdrop = backdrop,
+                                shape = CircleShape,
+                                blurRadiusPx = 16f,
+                                refractionHeightPx = 18f,
+                                refractionAmountPx = 36f
+                            )
+                            .clip(CircleShape)
+                            .clickable(onClick = onQuickSearchClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "快捷搜索",
+                            tint = colors.fg,
+                            modifier = Modifier.size(21.dp)
                         )
-                        .clip(CircleShape)
-                        .clickable(onClick = onQuickSearchClick),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "快捷搜索",
-                        tint = colors.fg,
-                        modifier = Modifier.size(21.dp)
-                    )
+                    }
                 }
             }
         }

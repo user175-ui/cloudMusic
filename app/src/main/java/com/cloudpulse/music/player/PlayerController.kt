@@ -45,7 +45,7 @@ data class PlayerUiState(
     val isBuffering: Boolean = false,
     val durationMs: Long = 0L,
     val playMode: PlayMode = PlayMode.LOOP,
-    val sourceLabel: String = "云澜音乐",
+    val sourceLabel: String = "cloudMusic",
     val isTrial: Boolean = false,
     val lyrics: List<LyricLine> = emptyList(),
     val redCountLabel: String = "",
@@ -365,15 +365,10 @@ class PlayerController(
         val next = when (_uiState.value.playMode) {
             PlayMode.LOOP -> PlayMode.SHUFFLE
             PlayMode.SHUFFLE -> PlayMode.REPEAT_ONE
-            PlayMode.REPEAT_ONE -> PlayMode.HEART
-            PlayMode.HEART -> PlayMode.LOOP
+            PlayMode.REPEAT_ONE, PlayMode.HEART -> PlayMode.LOOP
         }
-        if (next == PlayMode.HEART) {
-            startHeartMode()
-        } else {
-            _uiState.update { it.copy(playMode = next) }
-            emitToast("已切换为：${next.label}")
-        }
+        _uiState.update { it.copy(playMode = next) }
+        emitToast("已切换为：${next.label}")
     }
 
     fun reloadCurrentForQuality(quality: AudioQuality) {

@@ -6,6 +6,8 @@ import com.cloudpulse.music.data.MusicRepository
 import com.cloudpulse.music.data.api.NeteaseApiClient
 import com.cloudpulse.music.data.api.PersistentCookieJar
 import com.cloudpulse.music.data.local.AppDatabase
+import com.cloudpulse.music.data.local.AudioCacheManager
+import com.cloudpulse.music.data.local.PageCacheStore
 import com.cloudpulse.music.data.local.TrackDownloadManager
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.player.PlayerController
@@ -35,7 +37,9 @@ class AppContainer(context: Context) {
 
     val apiClient = NeteaseApiClient(httpClient, cookieJar)
     val database = AppDatabase.create(appContext)
-    val downloadManager = TrackDownloadManager(appContext, mediaHttpClient, database.musicDao())
-    val repository = MusicRepository(apiClient, cookieJar, database.musicDao(), downloadManager)
+    val pageCacheStore = PageCacheStore(appContext)
+    val audioCacheManager = AudioCacheManager(appContext)
+    val downloadManager = TrackDownloadManager(appContext, mediaHttpClient, database.musicDao(), audioCacheManager)
+    val repository = MusicRepository(apiClient, cookieJar, database.musicDao(), downloadManager, pageCacheStore)
     val playerController = PlayerController(appContext, repository, preferences)
 }

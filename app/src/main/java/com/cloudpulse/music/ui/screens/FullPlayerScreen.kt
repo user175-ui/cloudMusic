@@ -107,12 +107,7 @@ fun HeartTabScreen(
     playerController: PlayerController,
     onToggleLike: (Long) -> Unit
 ) {
-    LaunchedEffect(Unit) {
-        if (playerState.currentTrack == null || !playerState.isInfiniteHeartStream) {
-            playerController.startInfiniteHeartStream(subMode = playerState.heartSubMode, forceRefresh = false)
-        }
-    }
-
+    // 不在切回心动 Tab 时强行打断正在播放的普通歌单；首次启动自动播由 CloudPulseRoot 在登录态就绪后统一触发
     UnifiedNeteasePlayerView(
         isHeartTabPage = true,
         externalBackdrop = backdrop,
@@ -261,7 +256,7 @@ private fun UnifiedNeteasePlayerView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         HeartSubMode.entries.forEach { mode ->
-                            val selected = playerState.heartSubMode == mode
+                            val selected = playerState.isInfiniteHeartStream && playerState.heartSubMode == mode
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.clickable {

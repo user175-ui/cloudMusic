@@ -20,7 +20,8 @@ import java.io.File
 class TrackDownloadManager(
     private val context: Context,
     private val httpClient: OkHttpClient,
-    private val dao: MusicDao
+    private val dao: MusicDao,
+    private val audioCacheManager: AudioCacheManager
 ) {
     private val _downloadingIds = MutableStateFlow<Set<Long>>(emptySet())
     val downloadingIds: StateFlow<Set<Long>> = _downloadingIds.asStateFlow()
@@ -29,8 +30,6 @@ class TrackDownloadManager(
         val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
         return File(base, "offline_tracks").apply { mkdirs() }
     }
-
-    fun cacheDir(): File = File(context.cacheDir, "exo_audio_cache").apply { mkdirs() }
 
     suspend fun downloadTrack(track: Track, url: String, quality: AudioQuality): Result<File> =
         withContext(Dispatchers.IO) {
@@ -81,11 +80,13 @@ class TrackDownloadManager(
         }
     }
 
-    fun computeCacheBytes(): Long {
-        return cacheDir().walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    fun computeCacheBytes(): Long = audioCacheManager.usedBytes()
+
+    suspend fun updateCacheLimitBytes(maxBytes: Long) {
+        audioCacheManager.updateMaxBytes(maxBytes)
     }
 
-    suspend fun clearAudioCache() = withContext(Dispatchers.IO) {
-        cacheDir().listFiles()?.forEach { it.deleteRecursively() }
+    suspend fun clearAudioCache() {
+        audioCacheManager.clearAll()
     }
 }

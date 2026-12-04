@@ -1,5 +1,7 @@
 package com.cloudpulse.music.data.model
 
+import kotlinx.serialization.Serializable
+
 enum class AudioQuality(val apiLevel: String, val label: String, val desc: String) {
     STANDARD("standard", "标准", "128 kbps · 省流量，所有账号可用"),
     EXHIGH("exhigh", "极高", "320 kbps · 均衡清晰"),
@@ -13,6 +15,7 @@ enum class PlayMode(val label: String) {
     HEART("心动模式")
 }
 
+@Serializable
 data class Track(
     val id: Long,
     val title: String,
@@ -34,6 +37,7 @@ data class TrackUrlInfo(
     val level: String
 )
 
+@Serializable
 data class Playlist(
     val id: Long,
     val name: String,
@@ -54,6 +58,7 @@ data class UserProfile(
     val vipType: Int = 0
 )
 
+@Serializable
 data class PlayRecordItem(
     val track: Track,
     val playCount: Int,
@@ -76,12 +81,19 @@ data class SongComment(
     val isHot: Boolean = false
 )
 
+@Serializable
 data class HotSearchItem(
     val rank: Int,
     val keyword: String,
     val content: String,
     val score: Long,
     val iconType: Int // 1 = HOT, 2 = NEW
+)
+
+@Serializable
+data class DiscoverSnapshot(
+    val playlists: List<Playlist> = emptyList(),
+    val dailySongs: List<Track> = emptyList()
 )
 
 data class QrPollResult(

@@ -84,13 +84,25 @@ fun SearchScreen(
 
     var query by remember { mutableStateOf("") }
     var activeSegment by remember { mutableIntStateOf(0) } // 0 = 单曲, 1 = 歌单
-    var hotList by remember { mutableStateOf<List<HotSearchItem>>(emptyList()) }
+    val initialHot = remember { repository.peekHotSearchList() }
+    var hotList by remember { mutableStateOf(initialHot?.data.orEmpty()) }
     var songResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var playlistResults by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        hotList = repository.getHotSearchList()
+        val mem = repository.peekHotSearchList()
+        if (mem != null) {
+            hotList = mem.data
+            if (mem.isFresh) return@LaunchedEffect
+        } else {
+            val disk = repository.loadHotSearchSnapshot()
+            if (disk != null) {
+                hotList = disk.data
+                if (disk.isFresh) return@LaunchedEffect
+            }
+        }
+        hotList = repository.getHotSearchList(forceRefresh = true)
     }
 
     LaunchedEffect(autoFocus) {

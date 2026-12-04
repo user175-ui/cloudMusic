@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.cloudpulse.music.data.MusicRepository
+import com.cloudpulse.music.data.local.AudioCacheLimit
 import com.cloudpulse.music.data.local.GlassThemeMode
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.model.AudioQuality
@@ -63,7 +64,9 @@ import com.cloudpulse.music.ui.components.formatListenDurationSec
 import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
 import com.kyant.backdrop.Backdrop
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun LibraryScreen(
@@ -97,7 +100,10 @@ fun LibraryScreen(
         playlists.filter { !it.isMine }
     }
     val shownPlaylists = if (segment == 0) createdPlaylists else collectedPlaylists
-    val cacheMb = remember { (repository.downloadManager.computeCacheBytes() / (1024L * 1024L)) }
+    var cacheBytes by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        cacheBytes = withContext(Dispatchers.IO) { repository.downloadManager.computeCacheBytes() }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -286,7 +292,7 @@ fun LibraryScreen(
             ) {
                 QuickTile("听歌排行", "最近 & 周榜", Modifier.weight(1f), onOpenStats)
                 QuickTile("离线下载", "${downloads.size} 首已保存", Modifier.weight(1f), onOpenDownloads)
-                QuickTile("音质缓存", "${preferredQuality.label} · ${cacheMb}MB", Modifier.weight(1f), onOpenSettings)
+                QuickTile("音质缓存", "${preferredQuality.label} · ${formatCacheSize(cacheBytes)}", Modifier.weight(1f), onOpenSettings)
             }
         }
 
@@ -424,12 +430,25 @@ fun PlaylistDetailScreen(
     onTrackMoreClick: (Track) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
-    var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val initialTracks = remember(playlist.id) { repository.peekPlaylistTracks(playlist.id) }
+    var tracks by remember(playlist.id) { mutableStateOf(initialTracks?.data.orEmpty()) }
+    var loading by remember(playlist.id) { mutableStateOf(initialTracks == null) }
 
     LaunchedEffect(playlist.id) {
-        loading = true
-        tracks = repository.getPlaylistTracks(playlist.id)
+        val mem = repository.peekPlaylistTracks(playlist.id)
+        if (mem != null) {
+            tracks = mem.data
+            loading = false
+            if (mem.isFresh) return@LaunchedEffect
+        } else {
+            val disk = repository.loadPlaylistTracksSnapshot(playlist.id)
+            if (disk != null) {
+                tracks = disk.data
+                loading = false
+                if (disk.isFresh) return@LaunchedEffect
+            }
+        }
+        tracks = repository.getPlaylistTracks(playlist.id, forceRefresh = true)
         loading = false
     }
 
@@ -585,12 +604,25 @@ fun ListeningStatsScreen(
     val recentPlays by repository.observeRecentPlays().collectAsState(initial = emptyList())
 
     var period by remember { mutableIntStateOf(1) } // 1 = 最近一周, 0 = 所有时间
-    var records by remember { mutableStateOf<List<PlayRecordItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val initialRecords = remember(period, profile?.userId) { repository.peekUserPlayRecord(period) }
+    var records by remember(period, profile?.userId) { mutableStateOf(initialRecords?.data.orEmpty()) }
+    var loading by remember(period, profile?.userId) { mutableStateOf(initialRecords == null) }
 
     LaunchedEffect(period, profile?.userId) {
-        loading = true
-        records = repository.getUserPlayRecord(period)
+        val mem = repository.peekUserPlayRecord(period)
+        if (mem != null) {
+            records = mem.data
+            loading = false
+            if (mem.isFresh) return@LaunchedEffect
+        } else {
+            val disk = repository.loadUserPlayRecordSnapshot(period)
+            if (disk != null) {
+                records = disk.data
+                loading = false
+                if (disk.isFresh) return@LaunchedEffect
+            }
+        }
+        records = repository.getUserPlayRecord(period, forceRefresh = true)
         loading = false
     }
 
@@ -767,7 +799,11 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val profile by repository.userProfile.collectAsState()
     val allowSimultaneous by preferences.allowSimultaneousPlayback.collectAsState(initial = true)
-    var cacheMb by remember { mutableStateOf(repository.downloadManager.computeCacheBytes() / (1024L * 1024L)) }
+    val cacheLimit by preferences.audioCacheLimit.collectAsState(initial = AudioCacheLimit.MB_512)
+    var cacheBytes by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        cacheBytes = withContext(Dispatchers.IO) { repository.downloadManager.computeCacheBytes() }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
@@ -903,32 +939,61 @@ fun SettingsScreen(
 
                 Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("边播边存缓存", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("已占用 $cacheMb MB / 512 MB", color = colors.fgSecondary, fontSize = 12.sp)
-                    }
-                    Text(
-                        text = "清理",
-                        color = colors.fg,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.contentActive)
-                            .clickable {
-                                scope.launch {
-                                    repository.downloadManager.clearAudioCache()
-                                    cacheMb = 0L
-                                    onToast("已清理播放缓存")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("边播边存缓存", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "已占用 ${formatCacheSize(cacheBytes)} / ${cacheLimit.label}",
+                                color = colors.fgSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Text(
+                            text = "清理",
+                            color = colors.fg,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.contentActive)
+                                .clickable {
+                                    scope.launch {
+                                        repository.downloadManager.clearAudioCache()
+                                        cacheBytes = repository.downloadManager.computeCacheBytes()
+                                        onToast("已清理播放缓存")
+                                    }
                                 }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AudioCacheLimit.entries.forEach { limit ->
+                            val act = limit == cacheLimit
+                            Text(
+                                text = limit.label,
+                                color = if (act) colors.primaryBtnFg else colors.fgSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (act) colors.primaryBtnBg else colors.contentActive)
+                                    .clickable {
+                                        scope.launch {
+                                            preferences.setAudioCacheLimit(limit)
+                                            repository.downloadManager.updateCacheLimitBytes(limit.maxBytes)
+                                            cacheBytes = repository.downloadManager.computeCacheBytes()
+                                        }
+                                        onToast("边播边存上限已设为：${limit.label}")
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -984,5 +1049,14 @@ private fun BackGlassButton(backdrop: Backdrop, label: String, onClick: () -> Un
         Icon(Icons.Rounded.ArrowBackIosNew, null, tint = colors.fg, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(4.dp))
         Text(label, color = colors.fg, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun formatCacheSize(bytes: Long): String {
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1024.0) {
+        String.format("%.2f GB", mb / 1024.0)
+    } else {
+        "${mb.toLong()} MB"
     }
 }

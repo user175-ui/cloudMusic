@@ -97,7 +97,7 @@ fun CloudPulseRoot(container: AppContainer) {
     val downloadedIds = remember(downloads) { downloads.map { it.id }.toSet() }
     val fluidColors = rememberCoverFluidColors(playerState.currentTrack?.coverUrl)
 
-    var activeTab by remember { mutableStateOf(MainTab.DISCOVER) }
+    var activeTab by remember { mutableStateOf(MainTab.HEART) }
     var subRoute by remember { mutableStateOf<SubRoute?>(null) }
     var searchAutoFocus by remember { mutableStateOf(false) }
     var fullPlayerOpen by remember { mutableStateOf(false) }
@@ -110,6 +110,10 @@ fun CloudPulseRoot(container: AppContainer) {
     LaunchedEffect(Unit) {
         playerController.connectIfNeeded()
         repository.refreshAccountState()
+        // 首次启动登录态就绪后，若尚无正在播放的歌曲，自动进入心动推歌流并开播
+        if (playerController.uiState.value.currentTrack == null) {
+            playerController.startInfiniteHeartStream(forceRefresh = false)
+        }
     }
 
     LaunchedEffect(Unit) {

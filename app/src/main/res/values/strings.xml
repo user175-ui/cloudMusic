@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">云澜音乐</string>
+    <string name="app_name">cloudMusic</string>
     <string name="playback_notification_channel">音乐播放控制</string>
 </resources>
