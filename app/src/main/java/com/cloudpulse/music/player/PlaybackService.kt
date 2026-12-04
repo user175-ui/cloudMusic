@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
@@ -14,17 +16,26 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.cloudpulse.music.CloudPulseApp
 import com.cloudpulse.music.MainActivity
+import com.cloudpulse.music.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * 后台常驻媒体播放服务：支持锁屏/通知栏控制、蓝牙耳机切歌、音频焦点与边播边存。
+ * 后台常驻媒体播放服务：支持锁屏与通知栏媒体卡片、蓝牙耳机上下首切歌、多音源共存与边播边存。
  */
 class PlaybackService : MediaSessionService() {
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
     private var simpleCache: SimpleCache? = null
 
@@ -32,12 +43,22 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val app = application as CloudPulseApp
+
+        // 显式注册 Media3 通知提供器：统一中文通知渠道名与透明底状态栏音符图标，驱动通知栏与锁屏媒体卡片
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId("cloudpulse_playback")
+            .setChannelName(R.string.playback_notification_channel)
+            .build()
+        notificationProvider.setSmallIcon(R.drawable.ic_notification_music)
+        setMediaNotificationProvider(notificationProvider)
+
         val cacheDir = File(cacheDir, "exo_audio_cache").apply { mkdirs() }
         val evictor = LeastRecentlyUsedCacheEvictor(512L * 1024L * 1024L)
         val dbProvider = StandaloneDatabaseProvider(this)
         simpleCache = SimpleCache(cacheDir, evictor, dbProvider)
 
-        val okhttpFactory = OkHttpDataSource.Factory(app.container.httpClient)
+        // 使用不带登录 Cookie 的媒体客户端拉取音频 CDN
+        val okhttpFactory = OkHttpDataSource.Factory(app.container.mediaHttpClient)
         val upstreamFactory = DefaultDataSource.Factory(this, okhttpFactory)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(simpleCache!!)
@@ -49,11 +70,68 @@ class PlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val player = ExoPlayer.Builder(this)
+        // 默认不抢占独占音频焦点（allowSimultaneousPlayback = true），允许与其他音源同时播放
+        val exoPlayer = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
-            .setAudioAttributes(audioAttributes, true)
+            .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
+
+        // 监听设置页「允许与其他应用同时播放」开关，实时切换音频焦点策略
+        serviceScope.launch {
+            app.container.preferences.allowSimultaneousPlayback
+                .distinctUntilChanged()
+                .collect { allowSimultaneous ->
+                    exoPlayer.setAudioAttributes(audioAttributes, !allowSimultaneous)
+                }
+        }
+
+        // 用 ForwardingPlayer 暴露上下首切歌能力，让通知栏、锁屏卡片与蓝牙耳机直接触发队列切歌
+        val playerController = app.container.playerController
+        val sessionPlayer = object : ForwardingPlayer(exoPlayer) {
+            override fun getAvailableCommands(): Player.Commands {
+                return super.getAvailableCommands().buildUpon()
+                    .addAll(
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+                    )
+                    .build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                return when (command) {
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> true
+                    else -> super.isCommandAvailable(command)
+                }
+            }
+
+            override fun hasPreviousMediaItem(): Boolean =
+                playerController.uiState.value.queue.isNotEmpty() || super.hasPreviousMediaItem()
+
+            override fun hasNextMediaItem(): Boolean =
+                playerController.uiState.value.queue.isNotEmpty() || super.hasNextMediaItem()
+
+            override fun seekToPrevious() {
+                playerController.playPrev()
+            }
+
+            override fun seekToPreviousMediaItem() {
+                playerController.playPrev()
+            }
+
+            override fun seekToNext() {
+                playerController.playNext()
+            }
+
+            override fun seekToNextMediaItem() {
+                playerController.playNext()
+            }
+        }
 
         val sessionActivityIntent = PendingIntent.getActivity(
             this,
@@ -64,15 +142,23 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivityIntent)
             .build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaSession?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+            stopSelf()
+        }
+    }
+
     @OptIn(UnstableApi::class)
     override fun onDestroy() {
+        serviceScope.cancel()
         mediaSession?.run {
             player.release()
             release()

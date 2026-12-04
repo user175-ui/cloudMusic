@@ -305,14 +305,14 @@ fun CloudPulseRoot(container: AppContainer) {
             ) {
                 val playingTrack = playerState.currentTrack
                 if (playingTrack != null && !isHeartPageVisible) {
-                    val dur = playerState.durationMs.coerceAtLeast(1L)
                     LiquidMiniPlayerBar(
                         backdrop = mainBackdrop,
                         track = playingTrack,
                         isPlaying = playerState.isPlaying,
                         isLiked = likedIds.contains(playingTrack.id),
                         playMode = playerState.playMode,
-                        progressFraction = playerState.positionMs.toFloat() / dur.toFloat(),
+                        positionFlow = playerController.positionMs,
+                        durationMs = playerState.durationMs,
                         onClick = { fullPlayerOpen = true },
                         onToggleLike = {
                             if (userProfile == null) {

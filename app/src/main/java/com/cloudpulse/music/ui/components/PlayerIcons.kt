@@ -15,11 +15,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,15 +35,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.isActive
 
@@ -87,10 +90,11 @@ fun EmbeddedHeartCountIcon(
                 onClick = onClick
             )
     ) {
+        val badge = rememberBadgeLayout(countText)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val sx = size.width / 36f
-            val sy = size.height / 24f
-            fun p(x: Float, y: Float) = Offset(x * sx, y * sy)
+            // 等比缩放：横纵同一系数，图形不变形，缺口坐标与文字坐标处于同一坐标系
+            val sx = size.height / 24f
+            val sy = sx
 
             if (!liked) {
                 val outline = Path().apply {
@@ -124,22 +128,7 @@ fun EmbeddedHeartCountIcon(
                 }
                 drawPath(path = filled, color = likedColor)
             }
-            // 抑制未使用警告
-            p(0f, 0f)
-        }
-
-        if (countText.isNotBlank()) {
-            Text(
-                text = countText,
-                color = if (liked) likedColor else tint,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.2).sp,
-                maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = 21.5.dp, y = 2.dp)
-            )
+            drawBadge(badge, if (liked) likedColor else tint, sx, x = 16.0f, baseline = 9.6f)
         }
     }
 }
@@ -163,9 +152,10 @@ fun EmbeddedCommentCountIcon(
                 onClick = onClick
             )
     ) {
+        val badge = rememberBadgeLayout(countText)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val sx = size.width / 32f
-            val sy = size.height / 24f
+            val sx = size.height / 24f
+            val sy = sx
             val stroke = Stroke(width = 1.65f * sx, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
             val bubble = Path().apply {
@@ -194,22 +184,46 @@ fun EmbeddedCommentCountIcon(
                 strokeWidth = 1.65f * sx,
                 cap = StrokeCap.Round
             )
-        }
-
-        if (countText.isNotBlank()) {
-            Text(
-                text = countText,
-                color = tint,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.2).sp,
-                maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = 22.dp, y = 2.dp)
-            )
+            drawBadge(badge, tint, sx, x = 15.8f, baseline = 9.8f)
         }
     }
+}
+
+/**
+ * 角标数字排版：字号用 dp 换算成 sp，抵消系统字体缩放，保证文字尺寸与 dp 绘制的图形同比例。
+ */
+@Composable
+private fun rememberBadgeLayout(text: String): TextLayoutResult? {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(text, density) {
+        if (text.isBlank()) return@remember null
+        measurer.measure(
+            text = text,
+            style = TextStyle(
+                fontSize = with(density) { 9.dp.toSp() },
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = with(density) { (-0.2).dp.toSp() }
+            ),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * 以图标视框坐标为锚点绘制角标：文字左边缘对齐缺口左侧，基线对齐缺口下沿，
+ * 与字体内边距 / 行高无关。
+ */
+private fun DrawScope.drawBadge(
+    layout: TextLayoutResult?,
+    color: Color,
+    scale: Float,
+    x: Float,
+    baseline: Float
+) {
+    layout ?: return
+    drawText(layout, color = color, topLeft = Offset(x * scale, baseline * scale - layout.firstBaseline))
 }
 
 /**

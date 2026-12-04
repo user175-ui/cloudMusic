@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class HeartSubMode(val label: String) {
     HEART("心动"),
@@ -41,7 +43,6 @@ data class PlayerUiState(
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playMode: PlayMode = PlayMode.LOOP,
     val sourceLabel: String = "云澜音乐",
@@ -69,13 +70,20 @@ class PlayerController(
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
+    /** 播放进度单独成流：每 500ms 变化一次，只让进度条/时间/歌词高亮这些小组件重组。 */
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
     private var mediaController: MediaController? = null
+    private val controllerMutex = Mutex()
     private var loadJob: Job? = null
     private var refillJob: Job? = null
     private var accumulatedListenSec = 0L
+    /** 连续取不到播放地址的次数，达到队列长度即停止自动跳歌，防止无限循环。 */
+    private var consecutiveFailures = 0
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -101,28 +109,20 @@ class PlayerController(
 
     fun connectIfNeeded() {
         if (mediaController != null) return
-        scope.launch {
-            try {
-                val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-                val controller = MediaController.Builder(context, token).buildAsync().await()
-                controller.addListener(playerListener)
-                mediaController = controller
-            } catch (_: Exception) {
-                // 等待播放触发时再重连
-            }
-        }
+        scope.launch { ensureController() }
     }
 
-    private suspend fun ensureController(): MediaController? {
-        mediaController?.let { return it }
-        return try {
+    /** 唯一连接入口：互斥锁保证并发调用也只会建一个 MediaController、只挂一次监听。 */
+    private suspend fun ensureController(): MediaController? = controllerMutex.withLock {
+        mediaController?.let { return@withLock it }
+        try {
             val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
             val controller = MediaController.Builder(context, token).buildAsync().await()
             controller.addListener(playerListener)
             mediaController = controller
             controller
         } catch (_: Exception) {
-            null
+            null // 下次播放时再重连
         }
     }
 
@@ -134,13 +134,9 @@ class PlayerController(
                 if (mc != null) {
                     val pos = mc.currentPosition.coerceAtLeast(0L)
                     val dur = mc.duration.takeIf { it > 0 } ?: _uiState.value.currentTrack?.durationMs ?: 0L
-                    _uiState.update {
-                        it.copy(
-                            positionMs = pos,
-                            durationMs = dur,
-                            isPlaying = mc.isPlaying
-                        )
-                    }
+                    _positionMs.value = pos
+                    // 时长/播放态不变时 StateFlow 自动去重，不会触发重组
+                    _uiState.update { it.copy(durationMs = dur, isPlaying = mc.isPlaying) }
                     if (mc.isPlaying) {
                         accumulatedListenSec += 1 // 500ms tick -> 2 ticks = 1s
                         if (accumulatedListenSec >= 10L) {
@@ -334,10 +330,12 @@ class PlayerController(
 
     fun seekTo(positionMs: Long) {
         mediaController?.seekTo(positionMs.coerceAtLeast(0L))
-        _uiState.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        _positionMs.value = positionMs.coerceAtLeast(0L)
     }
 
-    fun playNext() {
+    fun playNext() = advanceToNext(fromAutoSkip = false)
+
+    private fun advanceToNext(fromAutoSkip: Boolean) {
         val state = _uiState.value
         if (state.queue.isEmpty()) return
         val nextIdx = when (state.playMode) {
@@ -345,7 +343,7 @@ class PlayerController(
             else -> (state.currentIndex + 1) % state.queue.size
         }
         _uiState.update { it.copy(currentIndex = nextIdx) }
-        loadAndPlayIndex(nextIdx)
+        loadAndPlayIndex(nextIdx, fromAutoSkip = fromAutoSkip)
     }
 
     fun playPrev() {
@@ -381,7 +379,7 @@ class PlayerController(
     fun reloadCurrentForQuality(quality: AudioQuality) {
         val idx = _uiState.value.currentIndex
         if (idx in _uiState.value.queue.indices) {
-            val pos = _uiState.value.positionMs
+            val pos = _positionMs.value
             loadAndPlayIndex(idx, resumePositionMs = pos, qualityOverride = quality)
         }
     }
@@ -398,15 +396,17 @@ class PlayerController(
     private fun loadAndPlayIndex(
         index: Int,
         resumePositionMs: Long = 0L,
-        qualityOverride: AudioQuality? = null
+        qualityOverride: AudioQuality? = null,
+        fromAutoSkip: Boolean = false
     ) {
         val track = _uiState.value.queue.getOrNull(index) ?: return
+        if (!fromAutoSkip) consecutiveFailures = 0
         loadJob?.cancel()
         loadJob = scope.launch {
+            _positionMs.value = resumePositionMs
             _uiState.update {
                 it.copy(
                     isBuffering = true,
-                    positionMs = resumePositionMs,
                     durationMs = track.durationMs,
                     lyrics = emptyList(),
                     isTrial = false,
@@ -444,19 +444,28 @@ class PlayerController(
             val audioUrl = urlInfo.url
             if (audioUrl.isNullOrBlank()) {
                 _uiState.update { it.copy(isBuffering = false, isPlaying = false) }
-                emitToast("「${track.title}」暂无版权或需 VIP，自动跳过")
-                if (_uiState.value.queue.size > 1) {
-                    delay(800L)
-                    playNext()
+                consecutiveFailures++
+                val queueSize = _uiState.value.queue.size
+                if (queueSize <= 1 || consecutiveFailures >= queueSize) {
+                    consecutiveFailures = 0
+                    emitToast("当前队列没有可播放的歌曲（均需 VIP 或暂无版权）")
+                    return@launch
                 }
+                emitToast("「${track.title}」暂无版权或需 VIP，自动跳过")
+                delay(800L)
+                advanceToNext(fromAutoSkip = true)
                 return@launch
             }
+            consecutiveFailures = 0
 
             val mc = ensureController() ?: return@launch
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
+                .setDisplayTitle(track.title)
                 .setArtist(track.artist)
+                .setSubtitle(track.artist)
                 .setAlbumTitle(track.album)
+                .setIsPlayable(true)
                 .apply {
                     if (track.coverUrl.isNotBlank()) {
                         setArtworkUri(Uri.parse(track.coverUrl))

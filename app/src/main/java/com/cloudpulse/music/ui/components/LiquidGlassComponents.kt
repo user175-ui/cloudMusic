@@ -43,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,7 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -200,7 +202,8 @@ fun LiquidMiniPlayerBar(
     isPlaying: Boolean,
     isLiked: Boolean,
     playMode: PlayMode,
-    progressFraction: Float,
+    positionFlow: StateFlow<Long>,
+    durationMs: Long,
     onClick: () -> Unit,
     onToggleLike: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -297,24 +300,43 @@ fun LiquidMiniPlayerBar(
             }
         }
 
-        // 底部微光细进度条
-        Box(
+        // 底部微光细进度条（独立组件收集进度，避免整个迷你播放条每 500ms 重组）
+        MiniPlayerProgressLine(
+            positionFlow = positionFlow,
+            durationMs = durationMs,
+            trackColor = colors.hairline,
+            fillColor = colors.fg.copy(alpha = 0.8f),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 2.dp)
                 .height(2.dp)
+        )
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressLine(
+    positionFlow: StateFlow<Long>,
+    durationMs: Long,
+    trackColor: Color,
+    fillColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val positionMs by positionFlow.collectAsState()
+    val fraction = (positionMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(trackColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(fraction)
                 .clip(CircleShape)
-                .background(colors.hairline)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
-                    .clip(CircleShape)
-                    .background(colors.fg.copy(alpha = 0.8f))
-            )
-        }
+                .background(fillColor)
+        )
     }
 }
 

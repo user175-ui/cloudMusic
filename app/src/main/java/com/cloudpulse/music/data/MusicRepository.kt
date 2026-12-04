@@ -42,17 +42,31 @@ class MusicRepository(
 
     fun isLoggedIn(): Boolean = cookieJar.hasMusicU() && _userProfile.value != null
 
-    fun observeTodayListenSeconds(): Flow<Long> =
-        dao.observeDayListenSeconds(LocalDate.now().toString()).map { it ?: 0L }
-
-    fun observeTotalListenSeconds(): Flow<Long> = dao.observeTotalListenSeconds()
-
-    fun observeRecentPlays(): Flow<List<RecentPlayEntity>> = dao.observeRecentPlays()
-
-    fun observeDownloads(): Flow<List<Track>> =
+    private val totalListenSecondsFlow: Flow<Long> = dao.observeTotalListenSeconds()
+    private val recentPlaysFlow: Flow<List<RecentPlayEntity>> = dao.observeRecentPlays()
+    private val downloadsFlow: Flow<List<Track>> =
         dao.observeDownloads().map { list -> list.map { it.toTrack() } }
+    private val searchHistoryFlow: Flow<List<String>> = dao.observeSearchHistory()
+    @Volatile private var cachedTodayKey: String? = null
+    @Volatile private var cachedTodayFlow: Flow<Long>? = null
 
-    fun observeSearchHistory(): Flow<List<String>> = dao.observeSearchHistory()
+    fun observeTodayListenSeconds(): Flow<Long> {
+        val today = LocalDate.now().toString()
+        val existing = cachedTodayFlow
+        if (cachedTodayKey == today && existing != null) return existing
+        val flow = dao.observeDayListenSeconds(today).map { it ?: 0L }
+        cachedTodayKey = today
+        cachedTodayFlow = flow
+        return flow
+    }
+
+    fun observeTotalListenSeconds(): Flow<Long> = totalListenSecondsFlow
+
+    fun observeRecentPlays(): Flow<List<RecentPlayEntity>> = recentPlaysFlow
+
+    fun observeDownloads(): Flow<List<Track>> = downloadsFlow
+
+    fun observeSearchHistory(): Flow<List<String>> = searchHistoryFlow
 
     suspend fun refreshAccountState(): UserProfile? {
         if (!cookieJar.hasMusicU()) {

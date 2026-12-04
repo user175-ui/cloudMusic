@@ -41,6 +41,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +83,7 @@ import com.cloudpulse.music.ui.theme.FluidColors
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 private enum class PlayerSheetModal { NONE, SIMILAR, COMMENTS, QUEUE, QUALITY, MORE }
@@ -206,9 +209,14 @@ private fun UnifiedNeteasePlayerView(
     var lyricsMode by remember { mutableStateOf(false) }
     var activeModal by remember { mutableStateOf(PlayerSheetModal.NONE) }
 
-    val activeLyricIndex = remember(playerState.positionMs, playerState.lyrics) {
-        if (playerState.lyrics.isEmpty()) -1
-        else playerState.lyrics.indexOfLast { it.timeMs <= playerState.positionMs + 200L }.coerceAtLeast(0)
+    // 只在 derivedStateOf 内读取进度：歌词行号真正变化时才重组，而不是每 500ms 整屏重组
+    val positionState = playerController.positionMs.collectAsState()
+    val lyrics = playerState.lyrics
+    val activeLyricIndex by remember(lyrics) {
+        derivedStateOf {
+            if (lyrics.isEmpty()) -1
+            else lyrics.indexOfLast { it.timeMs <= positionState.value + 200L }.coerceAtLeast(0)
+        }
     }
 
     val lyricsListState = rememberLazyListState()
@@ -556,30 +564,14 @@ private fun UnifiedNeteasePlayerView(
 
                 Spacer(Modifier.height(14.dp))
 
-                // 4. 极细精致进度条 + 中间音质切换
-                val duration = playerState.durationMs.coerceAtLeast(1L)
-                val progress = (playerState.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                ThinNeteaseProgressBar(
-                    progress = progress,
-                    onSeekFraction = { frac -> playerController.seekTo((frac * duration).toLong()) }
+                // 4. 极细精致进度条 + 中间音质切换（独立组件收集进度，避免整屏重组）
+                PlayerProgressSection(
+                    positionFlow = playerController.positionMs,
+                    durationMs = playerState.durationMs,
+                    qualityLabel = audioQuality.label,
+                    onSeek = { playerController.seekTo(it) },
+                    onQualityClick = { activeModal = PlayerSheetModal.QUALITY }
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(formatDurationMs(playerState.positionMs), color = Color.White.copy(0.55f), fontSize = 11.sp)
-                    Text(
-                        text = "${audioQuality.label}音质 · 点击切换",
-                        color = Color.White.copy(0.65f),
-                        fontSize = 11.5.sp,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { activeModal = PlayerSheetModal.QUALITY }
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                    Text(formatDurationMs(duration), color = Color.White.copy(0.55f), fontSize = 11.sp)
-                }
 
                 Spacer(Modifier.height(14.dp))
 
@@ -1015,5 +1007,42 @@ private fun QualitySheetContent(
                 if (selected) Text("✓", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+/**
+ * 独立进度条与时间展示区：只在此小组件内收集高频变化的播放进度，避免触发整个播放页重组。
+ */
+@Composable
+private fun PlayerProgressSection(
+    positionFlow: StateFlow<Long>,
+    durationMs: Long,
+    qualityLabel: String,
+    onSeek: (Long) -> Unit,
+    onQualityClick: () -> Unit
+) {
+    val positionMs by positionFlow.collectAsState()
+    val duration = durationMs.coerceAtLeast(1L)
+    val progress = (positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    ThinNeteaseProgressBar(
+        progress = progress,
+        onSeekFraction = { frac -> onSeek((frac * duration).toLong()) }
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(formatDurationMs(positionMs), color = Color.White.copy(0.55f), fontSize = 11.sp)
+        Text(
+            text = "${qualityLabel}音质 · 点击切换",
+            color = Color.White.copy(0.65f),
+            fontSize = 11.5.sp,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClick = onQualityClick)
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+        Text(formatDurationMs(duration), color = Color.White.copy(0.55f), fontSize = 11.sp)
     }
 }

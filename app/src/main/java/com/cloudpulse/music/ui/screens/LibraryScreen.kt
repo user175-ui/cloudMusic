@@ -1,5 +1,7 @@
 package com.cloudpulse.music.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -760,8 +763,10 @@ fun SettingsScreen(
     onToast: (String) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val profile by repository.userProfile.collectAsState()
+    val allowSimultaneous by preferences.allowSimultaneousPlayback.collectAsState(initial = true)
     var cacheMb by remember { mutableStateOf(repository.downloadManager.computeCacheBytes() / (1024L * 1024L)) }
 
     LazyColumn(
@@ -830,6 +835,70 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+
+                Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("与其他应用同时播放", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("开启后不抢占音频焦点，可与视频、游戏等同时发声", color = colors.fgSecondary, fontSize = 12.sp)
+                    }
+                    Row(
+                        modifier = Modifier.clip(CircleShape).background(colors.contentActive).padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(true to "开启", false to "关闭").forEach { (enabled, label) ->
+                            val act = allowSimultaneous == enabled
+                            Text(
+                                text = label,
+                                color = if (act) colors.primaryBtnFg else colors.fgSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (act) colors.primaryBtnBg else Color.Transparent)
+                                    .clickable {
+                                        scope.launch { preferences.setAllowSimultaneousPlayback(enabled) }
+                                        onToast(if (enabled) "已开启多音源同时播放" else "已恢复独占音频焦点")
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("通知栏与锁屏播放控制", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("如锁屏未显示播放卡片，请在系统通知中允许锁屏显示", color = colors.fgSecondary, fontSize = 12.sp)
+                    }
+                    Text(
+                        text = "去设置",
+                        color = colors.fg,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.contentActive)
+                            .clickable {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                runCatching { context.startActivity(intent) }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
                 }
 
                 Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))

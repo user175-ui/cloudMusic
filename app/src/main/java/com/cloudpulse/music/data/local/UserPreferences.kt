@@ -21,6 +21,7 @@ class UserPreferences(
         private val KEY_QUALITY = stringPreferencesKey("pref_audio_quality")
         private val KEY_THEME = stringPreferencesKey("pref_glass_theme")
         private val KEY_SHOW_TRANSLATION = booleanPreferencesKey("pref_show_lyric_trans")
+        private val KEY_ALLOW_SIMULTANEOUS = booleanPreferencesKey("pref_allow_simultaneous_playback")
     }
 
     val audioQuality: Flow<AudioQuality> = dataStore.data.map { prefs ->
@@ -37,6 +38,11 @@ class UserPreferences(
         prefs[KEY_SHOW_TRANSLATION] ?: true
     }
 
+    /** 是否允许与其他应用同时播放（true = 不抢占音频焦点，可与游戏/视频/其他音频同时发声）。 */
+    val allowSimultaneousPlayback: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_ALLOW_SIMULTANEOUS] ?: true
+    }
+
     suspend fun setAudioQuality(quality: AudioQuality) {
         dataStore.edit { it[KEY_QUALITY] = quality.name }
     }
@@ -47,5 +53,9 @@ class UserPreferences(
 
     suspend fun setShowLyricTranslation(show: Boolean) {
         dataStore.edit { it[KEY_SHOW_TRANSLATION] = show }
+    }
+
+    suspend fun setAllowSimultaneousPlayback(allow: Boolean) {
+        dataStore.edit { it[KEY_ALLOW_SIMULTANEOUS] = allow }
     }
 }

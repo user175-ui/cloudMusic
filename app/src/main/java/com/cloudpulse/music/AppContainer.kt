@@ -9,6 +9,7 @@ import com.cloudpulse.music.data.local.AppDatabase
 import com.cloudpulse.music.data.local.TrackDownloadManager
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.player.PlayerController
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -27,9 +28,14 @@ class AppContainer(context: Context) {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    /** 专用于音频流与离线下载的客户端：复用连接池但不携带任何登录 Cookie。 */
+    val mediaHttpClient: OkHttpClient = httpClient.newBuilder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .build()
+
     val apiClient = NeteaseApiClient(httpClient, cookieJar)
     val database = AppDatabase.create(appContext)
-    val downloadManager = TrackDownloadManager(appContext, httpClient, database.musicDao())
+    val downloadManager = TrackDownloadManager(appContext, mediaHttpClient, database.musicDao())
     val repository = MusicRepository(apiClient, cookieJar, database.musicDao(), downloadManager)
     val playerController = PlayerController(appContext, repository, preferences)
 }

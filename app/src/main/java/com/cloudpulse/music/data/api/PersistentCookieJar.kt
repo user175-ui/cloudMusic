@@ -41,8 +41,13 @@ class PersistentCookieJar(
         }
     }
 
+    private fun isTrustedHost(host: String): Boolean {
+        return host.equals(DOMAIN, ignoreCase = true) ||
+            host.endsWith(".$DOMAIN", ignoreCase = true)
+    }
+
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        if (cookies.isEmpty()) return
+        if (cookies.isEmpty() || !isTrustedHost(url.host)) return
         var changed = false
         for (c in cookies) {
             if (c.value.isNotBlank()) {
@@ -54,6 +59,7 @@ class PersistentCookieJar(
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        if (!isTrustedHost(url.host)) return emptyList()
         return cookieMap.entries.map { (name, value) ->
             Cookie.Builder()
                 .name(name)
