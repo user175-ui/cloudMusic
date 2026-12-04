@@ -1,6 +1,7 @@
 package com.cloudpulse.music.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,6 +10,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,8 +29,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -49,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -59,8 +64,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -328,7 +340,7 @@ private fun UnifiedNeteasePlayerView(
                 .navigationBarsPadding()
                 .padding(
                     top = 10.dp,
-                    bottom = if (isHeartTabPage) 92.dp else 18.dp
+                    bottom = if (isHeartTabPage) 68.dp else 18.dp
                 )
         ) {
             // 1. 顶部栏
@@ -544,7 +556,7 @@ private fun UnifiedNeteasePlayerView(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(top = 12.dp)
+                                    .padding(top = 12.dp, bottom = 20.dp)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
@@ -602,33 +614,74 @@ private fun UnifiedNeteasePlayerView(
                                 } else {
                                     LazyColumn(
                                         state = lyricsListState,
-                                        contentPadding = PaddingValues(vertical = 24.dp),
+                                        contentPadding = PaddingValues(top = 28.dp, bottom = 48.dp),
                                         verticalArrangement = Arrangement.spacedBy(20.dp),
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                            .drawWithContent {
+                                                drawContent()
+                                                if (size.height > 0f) {
+                                                    val topFadeRatio = (36.dp.toPx() / size.height).coerceIn(0f, 0.25f)
+                                                    val bottomFadeRatio = (52.dp.toPx() / size.height).coerceIn(0f, 0.30f)
+                                                    drawRect(
+                                                        brush = Brush.verticalGradient(
+                                                            0f to Color.Transparent,
+                                                            topFadeRatio to Color.Black,
+                                                            (1f - bottomFadeRatio) to Color.Black,
+                                                            1f to Color.Transparent
+                                                        ),
+                                                        blendMode = BlendMode.DstIn
+                                                    )
+                                                }
+                                            }
+                                            .pointerInput(Unit) {
+                                                detectTapGestures { lyricsMode = false }
+                                            }
                                     ) {
                                         itemsIndexed(playerState.lyrics) { idx, line ->
                                             val isActive = idx == activeLyricIndex
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { playerController.seekTo(line.timeMs) }
-                                                    .padding(vertical = 2.dp)
-                                            ) {
+                                            val lyricColor by animateColorAsState(
+                                                targetValue = if (isActive) palette.fg else palette.fg.copy(alpha = 0.42f),
+                                                animationSpec = tween(durationMillis = 260),
+                                                label = "lyricColor"
+                                            )
+                                            val transColor by animateColorAsState(
+                                                targetValue = if (isActive) palette.fg.copy(alpha = 0.84f) else palette.fg.copy(alpha = 0.34f),
+                                                animationSpec = tween(durationMillis = 260),
+                                                label = "lyricTransColor"
+                                            )
+                                            val lyricLayout = remember { mutableStateOf<TextLayoutResult?>(null) }
+                                            val transLayout = remember { mutableStateOf<TextLayoutResult?>(null) }
+                                            Column {
                                                 Text(
                                                     text = line.text,
-                                                    color = if (isActive) palette.fg else palette.fg.copy(alpha = 0.42f),
+                                                    color = lyricColor,
                                                     fontSize = if (isActive) 22.sp else 18.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    lineHeight = 29.sp
+                                                    lineHeight = 29.sp,
+                                                    onTextLayout = { lyricLayout.value = it },
+                                                    modifier = Modifier.lyricTextTap(
+                                                        timeMs = line.timeMs,
+                                                        layoutState = lyricLayout,
+                                                        onSeek = { playerController.seekTo(it) },
+                                                        onTapBlank = { lyricsMode = false }
+                                                    )
                                                 )
                                                 if (showTranslation && !line.translation.isNullOrBlank()) {
-                                                    Spacer(Modifier.height(4.dp))
+                                                    Spacer(Modifier.height(2.dp))
                                                     Text(
                                                         text = line.translation,
-                                                        color = if (isActive) palette.fg.copy(alpha = 0.84f) else palette.fg.copy(alpha = 0.34f),
+                                                        color = transColor,
                                                         fontSize = 13.5.sp,
-                                                        lineHeight = 19.sp
+                                                        lineHeight = 19.sp,
+                                                        onTextLayout = { transLayout.value = it },
+                                                        modifier = Modifier.lyricTextTap(
+                                                            timeMs = line.timeMs,
+                                                            layoutState = transLayout,
+                                                            onSeek = { playerController.seekTo(it) },
+                                                            onTapBlank = { lyricsMode = false }
+                                                        )
                                                     )
                                                 }
                                             }
@@ -1184,9 +1237,10 @@ private fun QualitySheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text("选择播放音质", fontSize = 17.sp, fontWeight = FontWeight.Bold)
         AudioQuality.entries.forEach { q ->
@@ -1197,7 +1251,7 @@ private fun QualitySheetContent(
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (selected) palette.pillBg else palette.sheetCardBg)
                     .clickable { onSelect(q) }
-                    .padding(14.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1249,3 +1303,25 @@ private fun PlayerProgressSection(
         Text(formatDurationMs(duration), color = fgColor.copy(alpha = 0.55f), fontSize = 11.sp)
     }
 }
+
+private fun Modifier.lyricTextTap(
+    timeMs: Long,
+    layoutState: MutableState<TextLayoutResult?>,
+    onSeek: (Long) -> Unit,
+    onTapBlank: () -> Unit
+): Modifier = this
+    .pointerInput(timeMs) {
+        detectTapGestures { offset ->
+            val layout = layoutState.value
+            val hitText = if (layout != null && layout.lineCount > 0) {
+                val y = (offset.y - 2.dp.toPx()).coerceAtLeast(0f)
+                val lineIndex = layout.getLineForVerticalPosition(y)
+                    .coerceIn(0, layout.lineCount - 1)
+                offset.x <= layout.getLineRight(lineIndex) + 8.dp.toPx()
+            } else {
+                true
+            }
+            if (hitText) onSeek(timeMs) else onTapBlank()
+        }
+    }
+    .padding(top = 2.dp, bottom = 2.dp, end = 8.dp)

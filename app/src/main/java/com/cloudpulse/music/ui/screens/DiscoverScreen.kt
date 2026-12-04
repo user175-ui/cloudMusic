@@ -1,13 +1,23 @@
 package com.cloudpulse.music.ui.screens
 
+import android.graphics.Bitmap
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,13 +26,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,430 +47,716 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
+import androidx.palette.graphics.Palette
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.cloudpulse.music.data.MusicRepository
+import com.cloudpulse.music.data.local.GlassThemeMode
+import com.cloudpulse.music.data.model.AlbumSummary
+import com.cloudpulse.music.data.model.ArtistBrief
+import com.cloudpulse.music.data.model.BannerTargetType
+import com.cloudpulse.music.data.model.DiscoverBanner
+import com.cloudpulse.music.data.model.DiscoverCard
+import com.cloudpulse.music.data.model.DiscoverCardKind
+import com.cloudpulse.music.data.model.DiscoverSnapshot
+import com.cloudpulse.music.data.model.PlayMode
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.Track
-import com.cloudpulse.music.ui.components.TrackRowItem
-import com.cloudpulse.music.ui.components.formatPlayCount
+import com.cloudpulse.music.ui.components.BottomTabBar
+import com.cloudpulse.music.ui.components.FluidMeshBackground
+import com.cloudpulse.music.ui.components.LiquidMiniPlayerBar
+import com.cloudpulse.music.ui.components.MainTab
 import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.components.sizedImageUrl
+import com.cloudpulse.music.ui.theme.CloudPulseTheme
+import com.cloudpulse.music.ui.theme.FluidColors
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import java.time.LocalDate
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+private val cardPaletteCache = ConcurrentHashMap<String, Int>()
 
 @Composable
 fun DiscoverScreen(
     backdrop: Backdrop,
     repository: MusicRepository,
     isLoggedIn: Boolean,
-    currentTrackId: Long?,
-    downloadedIds: Set<Long>,
     onQuickSearchClick: () -> Unit,
     onPlayTracks: (List<Track>, Int, String) -> Unit,
-    onStartHeartMode: () -> Unit,
+    onPlaySingleTrack: (Track, String) -> Unit,
+    onStartRoam: () -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
-    onTrackMoreClick: (Track) -> Unit,
+    onOpenArtist: (ArtistBrief) -> Unit,
+    onOpenAlbum: (AlbumSummary) -> Unit,
     onRequireLogin: () -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
     val scope = rememberCoroutineScope()
     val initialMem = remember(isLoggedIn) { repository.peekDiscoverCache(isLoggedIn) }
-    var dailySongs by remember(isLoggedIn) { mutableStateOf(initialMem?.data?.dailySongs.orEmpty()) }
-    var playlists by remember(isLoggedIn) { mutableStateOf(initialMem?.data?.playlists.orEmpty()) }
-    var loading by remember(isLoggedIn) { mutableStateOf(initialMem == null) }
+    var snapshot by remember(isLoggedIn) { mutableStateOf(initialMem?.data ?: DiscoverSnapshot()) }
+    var loading by remember(isLoggedIn) { mutableStateOf(initialMem == null || initialMem.data.cards.isEmpty()) }
     var manualRefreshing by remember { mutableStateOf(false) }
 
     LaunchedEffect(isLoggedIn) {
         val mem = repository.peekDiscoverCache(isLoggedIn)
-        if (mem != null) {
-            playlists = mem.data.playlists
-            dailySongs = mem.data.dailySongs
+        if (mem != null && mem.data.cards.isNotEmpty()) {
+            snapshot = mem.data
             loading = false
             if (mem.isFresh) return@LaunchedEffect
         } else {
             val disk = repository.loadDiscoverSnapshot(isLoggedIn)
-            if (disk != null) {
-                playlists = disk.data.playlists
-                dailySongs = disk.data.dailySongs
+            if (disk != null && disk.data.cards.isNotEmpty()) {
+                snapshot = disk.data
                 loading = false
                 if (disk.isFresh) return@LaunchedEffect
             }
         }
-        val latest = repository.refreshDiscoverData(isLoggedIn, forceRefresh = true)
-        playlists = latest.playlists
-        dailySongs = latest.dailySongs
+        snapshot = repository.refreshDiscoverData(isLoggedIn, forceRefresh = true)
         loading = false
     }
 
-    val todayDay = remember { LocalDate.now().dayOfMonth.toString() }
+    fun handleBannerClick(banner: DiscoverBanner) {
+        when (banner.targetType) {
+            BannerTargetType.SONG -> {
+                val embedded = banner.song
+                if (embedded != null) {
+                    onPlaySingleTrack(embedded, "正在播放 · 发现精选")
+                } else {
+                    scope.launch {
+                        repository.getSongById(banner.targetId)?.let { fetched ->
+                            onPlaySingleTrack(fetched, "正在播放 · 发现精选")
+                        }
+                    }
+                }
+            }
+
+            BannerTargetType.ALBUM -> {
+                onOpenAlbum(
+                    AlbumSummary(
+                        id = banner.targetId,
+                        name = banner.typeTitle.ifBlank { "新碟首发" },
+                        coverUrl = banner.imageUrl,
+                        artistName = ""
+                    )
+                )
+            }
+
+            BannerTargetType.PLAYLIST -> {
+                scope.launch {
+                    val brief = repository.getPlaylistBrief(banner.targetId)
+                        ?: Playlist(
+                            id = banner.targetId,
+                            name = banner.typeTitle.ifBlank { "精选歌单" },
+                            coverUrl = banner.imageUrl,
+                            creatorName = "网易云精选",
+                            trackCount = 0
+                        )
+                    onOpenPlaylist(brief)
+                }
+            }
+        }
+    }
+
+    fun handleCardClick(card: DiscoverCard) {
+        when (card.kind) {
+            DiscoverCardKind.ROAM -> onStartRoam()
+            DiscoverCardKind.DAILY_SONGS -> {
+                if (snapshot.dailySongs.isNotEmpty()) {
+                    onPlayTracks(snapshot.dailySongs, 0, "正在播放 · 每日推荐")
+                } else if (!isLoggedIn) {
+                    onRequireLogin()
+                }
+            }
+
+            DiscoverCardKind.NEW_SONGS -> {
+                if (snapshot.newSongs.isNotEmpty()) {
+                    onPlayTracks(snapshot.newSongs, 0, "正在播放 · 新歌新碟")
+                }
+            }
+
+            DiscoverCardKind.PLAYLIST -> card.playlist?.let(onOpenPlaylist)
+            DiscoverCardKind.ARTIST -> card.artist?.let(onOpenArtist)
+            DiscoverCardKind.ALBUM -> card.album?.let(onOpenAlbum)
+        }
+    }
+
+    DiscoverContent(
+        backdrop = backdrop,
+        snapshot = snapshot,
+        loading = loading,
+        manualRefreshing = manualRefreshing,
+        onQuickSearchClick = onQuickSearchClick,
+        onManualRefresh = {
+            scope.launch {
+                manualRefreshing = true
+                snapshot = repository.refreshDiscoverData(isLoggedIn, forceRefresh = true)
+                loading = false
+                manualRefreshing = false
+            }
+        },
+        onBannerClick = ::handleBannerClick,
+        onCardClick = ::handleCardClick
+    )
+}
+
+@Composable
+internal fun DiscoverContent(
+    backdrop: Backdrop,
+    snapshot: DiscoverSnapshot,
+    loading: Boolean,
+    manualRefreshing: Boolean,
+    onQuickSearchClick: () -> Unit,
+    onManualRefresh: () -> Unit,
+    onBannerClick: (DiscoverBanner) -> Unit,
+    onCardClick: (DiscoverCard) -> Unit
+) {
+    val colors = LocalCloudPulseColors.current
+    val cardRows = remember(snapshot.cards) { snapshot.cards.chunked(2) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 180.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 148.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 顶部栏：极简标题 + 右上角圆形 Liquid Glass 搜索快捷入口（无个人信息头像）
-        item(key = "discover_top") {
+        // 1. 顶部快捷搜索胶囊栏 + 刷新按钮
+        item(key = "discover_search_top") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 24.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .liquidGlass(
+                            backdrop = backdrop,
+                            shape = CircleShape,
+                            blurRadiusPx = 14f,
+                            refractionHeightPx = 14f,
+                            refractionAmountPx = 28f
+                        )
+                        .clip(CircleShape)
+                        .clickable(onClick = onQuickSearchClick)
+                        .padding(horizontal = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "搜索",
+                        tint = colors.fgMuted,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "纯净听歌 · 无社区干扰",
+                        text = snapshot.searchHint.ifBlank { "搜索单曲、歌手、歌单" },
                         color = colors.fgMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "发现",
-                        color = colors.fg,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .liquidGlass(
-                                backdrop = backdrop,
-                                shape = CircleShape,
-                                blurRadiusPx = 16f,
-                                refractionHeightPx = 18f,
-                                refractionAmountPx = 36f
-                            )
-                            .clip(CircleShape)
-                            .clickable(enabled = !manualRefreshing) {
-                                scope.launch {
-                                    manualRefreshing = true
-                                    val latest = repository.refreshDiscoverData(isLoggedIn, forceRefresh = true)
-                                    playlists = latest.playlists
-                                    dailySongs = latest.dailySongs
-                                    loading = false
-                                    manualRefreshing = false
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (manualRefreshing) {
-                            CircularProgressIndicator(
-                                color = colors.fg,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "刷新发现页",
-                                tint = colors.fg,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .liquidGlass(
-                                backdrop = backdrop,
-                                shape = CircleShape,
-                                blurRadiusPx = 16f,
-                                refractionHeightPx = 18f,
-                                refractionAmountPx = 36f
-                            )
-                            .clip(CircleShape)
-                            .clickable(onClick = onQuickSearchClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "快捷搜索",
-                            tint = colors.fg,
-                            modifier = Modifier.size(21.dp)
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .liquidGlass(
+                            backdrop = backdrop,
+                            shape = CircleShape,
+                            blurRadiusPx = 14f,
+                            refractionHeightPx = 14f,
+                            refractionAmountPx = 28f
                         )
-                    }
-                }
-            }
-        }
-
-        // 每日推荐 + 心动模式 双主卡（内容层无硬边框）
-        item(key = "discover_hero") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(148.dp)
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(colors.contentSurface)
-                        .clickable {
-                            if (dailySongs.isNotEmpty()) {
-                                onPlayTracks(dailySongs, 0, "正在播放 · 每日推荐")
-                            } else if (!isLoggedIn) {
-                                onRequireLogin()
-                            }
-                        }
-                        .padding(16.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !manualRefreshing, onClick = onManualRefresh),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = todayDay,
-                                color = colors.fg,
-                                fontSize = 32.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                            Text(
-                                text = "每日更新",
-                                color = Color(0xFF38BDF8),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0x2638BDF8))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "每日推荐",
-                                color = colors.fg,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = if (isLoggedIn) "网易云专属口味" else "登录后解锁日推",
-                                color = colors.fgSecondary,
-                                fontSize = 11.5.sp
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(148.dp)
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(colors.contentSurface)
-                        .clickable {
-                            if (isLoggedIn) onStartHeartMode() else onRequireLogin()
-                        }
-                        .padding(16.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.accentRose.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Favorite,
-                                contentDescription = "心动模式",
-                                tint = colors.accentRose,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "心动模式",
-                                color = colors.fg,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "红心歌单智能延伸",
-                                color = colors.fgSecondary,
-                                fontSize = 11.5.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 精选歌单横向滑动
-        if (playlists.isNotEmpty()) {
-            item(key = "discover_playlists") {
-                Column(
-                    modifier = Modifier.padding(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "精选歌单",
+                    if (manualRefreshing) {
+                        CircularProgressIndicator(
                             color = colors.fg,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(17.dp)
                         )
-                        Text(text = "无广告推荐", color = colors.fgMuted, fontSize = 12.sp)
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(end = 4.dp)
-                    ) {
-                        items(playlists, key = { it.id }) { pl ->
-                            Column(
-                                modifier = Modifier
-                                    .width(138.dp)
-                                    .clickable { onOpenPlaylist(pl) }
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(138.dp)
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(colors.contentSurface)
-                                ) {
-                                    AsyncImage(
-                                        model = sizedImageUrl(pl.coverUrl, 360),
-                                        contentDescription = pl.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    if (pl.playCount > 0L) {
-                                        Text(
-                                            text = formatPlayCount(pl.playCount),
-                                            color = Color.White,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(8.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0x7A000000))
-                                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = pl.name,
-                                    color = colors.fg,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    lineHeight = 17.sp
-                                )
-                            }
-                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "刷新发现页",
+                            tint = colors.fgSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
                 }
             }
         }
 
-        // 今日为你精选单曲（真正 LazyColumn 虚拟化懒加载）
-        item(key = "discover_songs_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isLoggedIn) "每日推荐单曲" else "热门精选单曲",
-                    color = colors.fg,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+        // 2. 顶部焦点轮播横幅 Banner
+        if (snapshot.banners.isNotEmpty()) {
+            item(key = "discover_banner_carousel") {
+                DiscoverBannerCarousel(
+                    banners = snapshot.banners,
+                    onBannerClick = onBannerClick,
+                    modifier = Modifier.padding(bottom = 4.dp)
                 )
-                if (dailySongs.isNotEmpty()) {
-                    Text(
-                        text = "全部播放 ›",
-                        color = colors.fgSecondary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onPlayTracks(dailySongs, 0, "正在播放 · 每日推荐") }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
             }
         }
 
-        val shownDaily = dailySongs.take(15)
-        if (loading) {
+        // 3. 双列圆角氛围色卡网格
+        if (loading && cardRows.isEmpty()) {
             item(key = "discover_loading") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(120.dp),
+                        .height(220.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
                 }
             }
-        } else if (shownDaily.isNotEmpty()) {
-            val lastIdx = shownDaily.lastIndex
-            itemsIndexed(
-                items = shownDaily,
-                key = { idx, t -> "daily_${t.id}_$idx" }
-            ) { idx, track ->
-                val shape = when {
-                    lastIdx == 0 -> RoundedCornerShape(26.dp)
-                    idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-                    idx == lastIdx -> RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
-                    else -> RoundedCornerShape(0.dp)
+        } else {
+            items(
+                items = cardRows,
+                key = { row -> row.joinToString("_") { it.id } }
+            ) { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val left = row[0]
+                    DiscoverGridCard(
+                        card = left,
+                        onClick = { onCardClick(left) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    val right = row.getOrNull(1)
+                    if (right != null) {
+                        DiscoverGridCard(
+                            card = right,
+                            onClick = { onCardClick(right) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverBannerCarousel(
+    banners: List<DiscoverBanner>,
+    onBannerClick: (DiscoverBanner) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCloudPulseColors.current
+    val pagerState = rememberPagerState(pageCount = { banners.size })
+
+    LaunchedEffect(banners.size, pagerState.isScrollInProgress) {
+        if (banners.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+        while (true) {
+            delay(4800L)
+            val next = (pagerState.currentPage + 1) % banners.size
+            runCatching { pagerState.animateScrollToPage(next) }
+        }
+    }
+
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(2.48f)
+            .clip(shape)
+            .background(colors.contentSurface)
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val banner = banners[page]
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { onBannerClick(banner) }
+            ) {
+                if (banner.imageUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = bannerImageUrl(banner.imageUrl),
+                        contentDescription = banner.typeTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFFD9A796), Color(0xFFB57B68), Color(0xFF4A312C))
+                                )
+                            )
+                    )
+                }
+                // 底部微暗过渡，衬托指示圆点与右下角标
                 Box(
                     modifier = Modifier
+                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .clip(shape)
-                        .background(colors.contentSurface)
-                        .padding(
-                            start = 8.dp,
-                            end = 8.dp,
-                            top = if (idx == 0) 8.dp else 1.dp,
-                            bottom = if (idx == lastIdx) 8.dp else 1.dp
+                        .height(44.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0x52000000))
+                            )
                         )
-                ) {
-                    TrackRowItem(
-                        track = track,
-                        isCurrent = track.id == currentTrackId,
-                        isDownloaded = downloadedIds.contains(track.id),
-                        onClick = { onPlayTracks(dailySongs, idx, "正在播放 · 每日推荐") },
-                        onMoreClick = { onTrackMoreClick(track) }
+                )
+                if (banner.typeTitle.isNotBlank()) {
+                    Text(
+                        text = banner.typeTitle,
+                        color = Color(0xFF1E293B),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 8.dp, bottom = 7.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xEBFFFFFF))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        if (banners.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 12.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                banners.forEachIndexed { idx, _ ->
+                    val selected = idx == pagerState.currentPage
+                    Box(
+                        modifier = Modifier
+                            .size(if (selected) 6.dp else 5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) Color.White.copy(alpha = 0.95f)
+                                else Color.White.copy(alpha = 0.42f)
+                            )
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun DiscoverGridCard(
+    card: DiscoverCard,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val baseColor = rememberCardAtmosphereColor(card.coverUrl, card.fallbackColorArgb)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.97f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "cardScale_${card.id}"
+    )
+
+    val cardShape = RoundedCornerShape(14.dp)
+    val titleShadow = remember {
+        Shadow(
+            color = Color(0x66000000),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 6f
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .height(102.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(cardShape)
+            .background(baseColor)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        // 右侧封面主体（约占右半侧 62% 宽度，左侧溶入提取的氛围主色）
+        if (card.coverUrl.isNotBlank()) {
+            AsyncImage(
+                model = sizedImageUrl(card.coverUrl, 320),
+                contentDescription = card.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxWidth(0.62f)
+                    .fillMaxHeight()
+            )
+        }
+
+        // 水平渐变溶图遮罩：保证左侧纯色平滑过渡融入右侧封面图像
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to baseColor,
+                        0.38f to baseColor.copy(alpha = 0.96f),
+                        0.66f to baseColor.copy(alpha = 0.58f),
+                        1.0f to baseColor.copy(alpha = 0.14f)
+                    )
+                )
+        )
+
+        // 底部轻暗角，确保浅色封面下白字依然清晰锐利
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(54.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color(0x47000000))
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = card.title,
+                color = Color.White,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(shadow = titleShadow)
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = card.subtitle,
+                color = Color.White.copy(alpha = 0.82f),
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(shadow = titleShadow)
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberCardAtmosphereColor(coverUrl: String, fallbackArgb: Long): Color {
+    val context = LocalContext.current
+    val fallbackInt = fallbackArgb.toInt()
+    val cached = remember(coverUrl) {
+        if (coverUrl.isBlank()) null else cardPaletteCache[coverUrl]
+    }
+    var targetArgb by remember(coverUrl, fallbackInt) {
+        mutableStateOf(cached ?: fallbackInt)
+    }
+
+    LaunchedEffect(coverUrl) {
+        if (coverUrl.isBlank()) return@LaunchedEffect
+        cardPaletteCache[coverUrl]?.let {
+            targetArgb = it
+            return@LaunchedEffect
+        }
+        val extracted = withContext(Dispatchers.IO) {
+            runCatching {
+                val loader = SingletonImageLoader.get(context)
+                val req = ImageRequest.Builder(context)
+                    .data(sizedImageUrl(coverUrl, 120))
+                    .allowHardware(false)
+                    .size(96)
+                    .build()
+                val bmp: Bitmap = loader.execute(req).image?.toBitmap() ?: return@runCatching null
+                val palette = Palette.from(bmp).maximumColorCount(12).generate()
+                val raw = palette.getDarkVibrantColor(
+                    palette.getMutedColor(
+                        palette.getDominantColor(fallbackInt)
+                    )
+                )
+                clampCardColorLuminance(raw)
+            }.getOrNull()
+        }
+        if (extracted != null) {
+            cardPaletteCache[coverUrl] = extracted
+            targetArgb = extracted
+        }
+    }
+
+    val animated by animateColorAsState(
+        targetValue = Color(targetArgb),
+        animationSpec = tween(durationMillis = 360),
+        label = "cardTint"
+    )
+    return animated
+}
+
+private fun clampCardColorLuminance(argb: Int): Int {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(argb, hsl)
+    // 适度保留色相与饱和度，压制过高的明度以确保白色文字高对比可读
+    hsl[1] = hsl[1].coerceIn(0.18f, 0.72f)
+    hsl[2] = hsl[2].coerceIn(0.14f, 0.36f)
+    return ColorUtils.HSLToColor(hsl) or (0xFF shl 24)
+}
+
+private fun bannerImageUrl(rawUrl: String): String {
+    if (rawUrl.isBlank() || !rawUrl.contains("music.126.net") || rawUrl.contains("param=")) {
+        return rawUrl
+    }
+    val sep = if (rawUrl.contains('?')) '&' else '?'
+    return "${rawUrl}${sep}param=1080y435"
+}
+
+@Composable
+private fun DiscoverScreenPreviewScaffold(themeMode: GlassThemeMode) {
+    val sampleSnapshot = remember {
+        DiscoverSnapshot(
+            searchHint = "粤语流行 精选",
+            banners = listOf(
+                DiscoverBanner("b1", "", "新碟首发", BannerTargetType.ALBUM, 1L),
+                DiscoverBanner("b2", "", "新歌首发", BannerTargetType.SONG, 2L),
+                DiscoverBanner("b3", "", "编辑精选", BannerTargetType.PLAYLIST, 3L)
+            ),
+            cards = listOf(
+                DiscoverCard("c1", "漫游", "多样频道无限畅听", "", 0xFF0C4A6EL, DiscoverCardKind.ROAM),
+                DiscoverCard("c2", "每日推荐", "从いのちの名前听起", "", 0xFF7A6848L, DiscoverCardKind.DAILY_SONGS),
+                DiscoverCard("c3", "新歌新碟", "从Lil Tjay开始听", "", 0xFF14161DL, DiscoverCardKind.NEW_SONGS),
+                DiscoverCard("c4", "黑胶VIP热歌榜", "我不难过 - 孙燕姿", "", 0xFF1E1A18L, DiscoverCardKind.PLAYLIST),
+                DiscoverCard("c5", "孙燕姿", "冷门神曲收割机", "", 0xFF9E6F5CL, DiscoverCardKind.ARTIST),
+                DiscoverCard("c6", "华语", "华语流行 音乐坐标", "", 0xFF64748BL, DiscoverCardKind.PLAYLIST),
+                DiscoverCard("c7", "郭采洁", "从你喜欢的艺人开始听", "", 0xFF1F1B24L, DiscoverCardKind.ARTIST),
+                DiscoverCard("c8", "国风榜", "天龙八部之宿敌 - 许嵩", "", 0xFF78350FL, DiscoverCardKind.PLAYLIST)
+            )
+        )
+    }
+    val sampleTrack = remember {
+        Track(id = 1L, title = "沙龙", artist = "陈奕迅", album = "H3M", coverUrl = "", durationMs = 276_000L)
+    }
+    val posFlow = remember { MutableStateFlow(112_000L) }
+
+    CloudPulseTheme(themeMode = themeMode) {
+        val colors = LocalCloudPulseColors.current
+        val bgBackdrop = rememberLayerBackdrop {
+            drawRect(colors.background)
+            drawContent()
+        }
+        val mainBackdrop = rememberLayerBackdrop {
+            drawRect(colors.background)
+            drawContent()
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .layerBackdrop(mainBackdrop)
+                    .fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .layerBackdrop(bgBackdrop)
+                        .fillMaxSize()
+                ) {
+                    FluidMeshBackground(
+                        fluidColors = FluidColors(),
+                        scrimColor = colors.scrim,
+                        baseBackground = colors.background,
+                        blobAlpha = 0.65f
+                    )
+                }
+                DiscoverContent(
+                    backdrop = bgBackdrop,
+                    snapshot = sampleSnapshot,
+                    loading = false,
+                    manualRefreshing = false,
+                    onQuickSearchClick = {},
+                    onManualRefresh = {},
+                    onBannerClick = {},
+                    onCardClick = {}
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 60.dp)
+            ) {
+                LiquidMiniPlayerBar(
+                    backdrop = mainBackdrop,
+                    track = sampleTrack,
+                    isPlaying = false,
+                    isLiked = true,
+                    playMode = PlayMode.LOOP,
+                    positionFlow = posFlow,
+                    durationMs = sampleTrack.durationMs,
+                    onClick = {},
+                    onToggleLike = {},
+                    onTogglePlay = {}
+                )
+            }
+            BottomTabBar(
+                activeTab = MainTab.DISCOVER,
+                onSelectTab = {},
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
+    }
+}
+
+@Preview(name = "发现页 · 浅色", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun DiscoverScreenLightPreview() {
+    DiscoverScreenPreviewScaffold(GlassThemeMode.LIGHT)
+}
+
+@Preview(name = "发现页 · 深色", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun DiscoverScreenDarkPreview() {
+    DiscoverScreenPreviewScaffold(GlassThemeMode.DARK)
 }

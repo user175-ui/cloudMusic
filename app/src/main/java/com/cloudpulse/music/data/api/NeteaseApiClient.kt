@@ -5,12 +5,15 @@ import com.cloudpulse.music.data.model.AlbumSummary
 import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.ArtistDetail
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.BannerTargetType
+import com.cloudpulse.music.data.model.DiscoverBanner
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.LyricLine
 import com.cloudpulse.music.data.model.PlayRecordItem
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.QrPollResult
 import com.cloudpulse.music.data.model.SongComment
+import com.cloudpulse.music.data.model.ToplistSummary
 import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.data.model.TrackUrlInfo
 import com.cloudpulse.music.data.model.UserProfile
@@ -88,6 +91,7 @@ class NeteaseApiClient(
         val detailObj = postWeApi("/weapi/v1/user/detail/$uid", buildJsonObject {})
         val level = detailObj?.int("level") ?: 0
         val listenSongs = detailObj?.int("listenSongs") ?: 0
+        val cloudListenSec = getCloudTotalListenSeconds()
 
         return UserProfile(
             userId = uid,
@@ -95,8 +99,61 @@ class NeteaseApiClient(
             avatarUrl = normalizeImageUrl(profileObj.str("avatarUrl")),
             level = level,
             listenSongs = listenSongs,
-            vipType = profileObj.int("vipType")
+            vipType = profileObj.int("vipType"),
+            cloudListenSeconds = cloudListenSec
         )
+    }
+
+    /**
+     * 获取网易云账号云端累计听歌总时长（单位：秒）；需登录态，不可用时返回 0。
+     */
+    suspend fun getCloudTotalListenSeconds(): Long {
+        val obj = postEApi("/api/content/activity/listen/data/total", buildJsonObject {})
+            ?: postWeApi("/weapi/content/activity/listen/data/total", buildJsonObject {})
+            ?: return 0L
+        val data = obj["data"] as? JsonObject ?: obj
+        val raw = listOf("totalDuration", "listenDuration", "totalPlayDuration", "duration")
+            .firstNotNullOfOrNull { k -> data.long(k).takeIf { it > 0L } }
+            ?: return 0L
+        // 兼容网易云部分版本返回毫秒（> 10_000_000 约合 2.7 小时毫秒，而秒级 10_000_000 为 2777 小时；取 100_000_000 为毫秒安全阈值）
+        return if (raw > 100_000_000L) raw / 1000L else raw
+    }
+
+    /**
+     * 获取网易云账号云端「最近播放 - 单曲」列表（按播放时间倒序），返回 (Track, playTimeMs)。
+     */
+    suspend fun getCloudRecentSongs(limit: Int = 300): List<Pair<Track, Long>> {
+        val payload = buildJsonObject { put("limit", limit.coerceIn(1, 300)) }
+        val obj = postWeApi("/weapi/play-record/song/list", payload)
+            ?: postEApi("/api/play-record/song/list", payload)
+            ?: return emptyList()
+        val dataObj = obj["data"] as? JsonObject
+        val arr = (dataObj?.get("list") as? JsonArray)
+            ?: (obj["list"] as? JsonArray)
+            ?: return emptyList()
+        val now = System.currentTimeMillis()
+        return arr.mapIndexedNotNull { idx, el ->
+            val item = el as? JsonObject ?: return@mapIndexedNotNull null
+            val songObj = (item["data"] as? JsonObject) ?: (item["song"] as? JsonObject) ?: return@mapIndexedNotNull null
+            val track = parseTrack(songObj) ?: return@mapIndexedNotNull null
+            val playTime = item.long("playTime").takeIf { it > 0L } ?: (now - idx * 1000L)
+            track to playTime
+        }
+    }
+
+    /**
+     * 向网易云上报单曲听歌打卡日志（用于同步最近播放、听歌排行与累计听歌时长）。
+     * sourceId 不能为空字符串，否则网易云服务端会静默丢弃不入库。
+     */
+    suspend fun scrobbleTrack(songId: Long, sourceId: Long, playedSeconds: Int): Boolean {
+        if (songId <= 0L || playedSeconds <= 0) return false
+        val safeSourceId = if (sourceId > 0L) sourceId.toString() else "0"
+        val logsJson = """[{"action":"play","json":{"download":0,"end":"playend","id":$songId,"sourceId":"$safeSourceId","time":$playedSeconds,"type":"song","wifi":0,"source":"list","mainsite":1,"content":""}}]"""
+        val payload = buildJsonObject { put("logs", logsJson) }
+        val weResp = postWeApi("/weapi/feedback/weblog", payload)
+        if (weResp?.int("code") == 200) return true
+        val eResp = postEApi("/api/feedback/weblog", payload)
+        return eResp?.int("code") == 200
     }
 
     /**
@@ -156,6 +213,150 @@ class NeteaseApiClient(
         }
     }
 
+    /**
+     * 获取顶部搜索栏默认推荐词（如「粤语流行 精选」）。
+     */
+    suspend fun getDefaultSearchKeyword(): String? {
+        val obj = postWeApi("/weapi/search/defaultkeyword/get", buildJsonObject {})
+            ?: postEApi("/api/search/defaultkeyword/get", buildJsonObject {})
+            ?: return null
+        val data = obj["data"] as? JsonObject ?: return null
+        val show = data.str("showKeyword")
+            ?.removePrefix("大家都在搜")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        return show ?: data.str("realkeyword")?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * 获取发现页轮播 Banner，自动剔除外链网页、直播与商城广告，仅保留单曲 / 新碟专辑 / 歌单。
+     */
+    suspend fun getDiscoverBanners(): List<DiscoverBanner> {
+        val obj = postWeApi(
+            "/weapi/v2/banner/get",
+            buildJsonObject { put("clientType", "android") }
+        ) ?: return emptyList()
+        val arr = obj["banners"] as? JsonArray ?: return emptyList()
+        return arr.mapIndexedNotNull { idx, el ->
+            val b = el as? JsonObject ?: return@mapIndexedNotNull null
+            val targetTypeInt = b.int("targetType")
+            val targetType = when (targetTypeInt) {
+                1 -> BannerTargetType.SONG
+                10 -> BannerTargetType.ALBUM
+                1000 -> BannerTargetType.PLAYLIST
+                else -> return@mapIndexedNotNull null
+            }
+            val targetId = b.long("targetId").takeIf { it > 0L }
+                ?: b.str("encodeId")?.toLongOrNull()?.takeIf { it > 0L }
+                ?: return@mapIndexedNotNull null
+            // 若携带外链 URL 则属于活动广告，跳过
+            if (!b.str("url").isNullOrBlank()) return@mapIndexedNotNull null
+            val imageUrl = normalizeImageUrl(
+                b.str("pic")?.takeIf { it.isNotBlank() } ?: b.str("imageUrl")
+            )
+            if (imageUrl.isBlank()) return@mapIndexedNotNull null
+            val song = (b["song"] as? JsonObject)?.let(::parseTrack)
+            DiscoverBanner(
+                id = b.str("bannerId")?.takeIf { it.isNotBlank() } ?: "${targetTypeInt}_${targetId}_$idx",
+                imageUrl = imageUrl,
+                typeTitle = b.str("typeTitle").orEmpty(),
+                targetType = targetType,
+                targetId = targetId,
+                song = song
+            )
+        }
+    }
+
+    /**
+     * 推荐新歌速递（用于发现页「新歌新碟」卡片及直接播放队列）。
+     */
+    suspend fun getRecommendedNewSongs(limit: Int = 12): List<Track> {
+        val obj = postWeApi(
+            "/weapi/personalized/newsong",
+            buildJsonObject {
+                put("type", "recommend")
+                put("limit", limit)
+                put("areaId", 0)
+            }
+        ) ?: return emptyList()
+        val arr = obj["result"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val item = el as? JsonObject ?: return@mapNotNull null
+            val songObj = item["song"] as? JsonObject ?: return@mapNotNull null
+            val parsed = parseTrack(songObj) ?: return@mapNotNull null
+            if (parsed.coverUrl.isNotBlank()) {
+                parsed
+            } else {
+                parsed.copy(coverUrl = normalizeImageUrl(item.str("picUrl")))
+            }
+        }
+    }
+
+    /**
+     * 获取所有官方排行榜及前三首曲目摘要（如「我不难过 - 孙燕姿」）。
+     */
+    suspend fun getToplistsSummary(): List<ToplistSummary> {
+        val obj = postWeApi("/weapi/toplist/detail", buildJsonObject {}) ?: return emptyList()
+        val arr = obj["list"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val p = el as? JsonObject ?: return@mapNotNull null
+            val id = p.long("id")
+            val name = p.str("name").orEmpty()
+            if (id <= 0L || name.isBlank()) return@mapNotNull null
+            val firstTrackObj = (p["tracks"] as? JsonArray)?.firstOrNull() as? JsonObject
+            val firstTitle = firstTrackObj?.str("first").orEmpty()
+            val firstArtist = firstTrackObj?.str("second").orEmpty()
+            val firstLine = when {
+                firstTitle.isNotBlank() && firstArtist.isNotBlank() -> "$firstTitle - $firstArtist"
+                firstTitle.isNotBlank() -> firstTitle
+                else -> ""
+            }
+            ToplistSummary(
+                playlist = Playlist(
+                    id = id,
+                    name = name,
+                    coverUrl = normalizeImageUrl(p.str("coverImgUrl")),
+                    creatorName = "网易云官方榜",
+                    trackCount = p.int("trackCount"),
+                    playCount = p.long("playCount")
+                ),
+                firstTrackLine = firstLine,
+                updateFrequency = p.str("updateFrequency").orEmpty()
+            )
+        }
+    }
+
+    /**
+     * 按曲风分类标签（如「华语」「粤语」「纯音乐」）获取热门代表歌单。
+     */
+    suspend fun getCategoryPlaylists(cat: String, limit: Int = 3): List<Playlist> {
+        val obj = postWeApi(
+            "/weapi/playlist/list",
+            buildJsonObject {
+                put("cat", cat)
+                put("order", "hot")
+                put("limit", limit)
+                put("offset", 0)
+                put("total", true)
+            }
+        ) ?: return emptyList()
+        val arr = obj["playlists"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val p = el as? JsonObject ?: return@mapNotNull null
+            val id = p.long("id")
+            if (id <= 0L) return@mapNotNull null
+            val creator = p["creator"] as? JsonObject
+            Playlist(
+                id = id,
+                name = p.str("name").orEmpty(),
+                coverUrl = normalizeImageUrl(p.str("coverImgUrl")),
+                creatorName = creator?.str("nickname").orEmpty().ifBlank { "$cat · 精选" },
+                trackCount = p.int("trackCount"),
+                playCount = p.long("playCount")
+            )
+        }
+    }
+
     // ==================== 歌单、收藏夹与红心 ====================
 
     suspend fun getUserPlaylists(uid: Long): List<Playlist> {
@@ -184,6 +385,28 @@ class NeteaseApiClient(
                 specialType = p.int("specialType")
             )
         }
+    }
+
+    suspend fun getPlaylistBrief(playlistId: Long): Playlist? {
+        val obj = postWeApi(
+            "/weapi/v6/playlist/detail",
+            buildJsonObject {
+                put("id", playlistId)
+                put("n", 0)
+                put("s", 0)
+            }
+        ) ?: return null
+        val pl = obj["playlist"] as? JsonObject ?: return null
+        val id = pl.long("id").takeIf { it > 0L } ?: playlistId
+        val creator = pl["creator"] as? JsonObject
+        return Playlist(
+            id = id,
+            name = pl.str("name").orEmpty().ifBlank { "精选歌单" },
+            coverUrl = normalizeImageUrl(pl.str("coverImgUrl")),
+            creatorName = creator?.str("nickname").orEmpty().ifBlank { "网易云精选" },
+            trackCount = pl.int("trackCount"),
+            playCount = pl.long("playCount")
+        )
     }
 
     suspend fun getPlaylistTracks(playlistId: Long, maxTracks: Int = 200): List<Track> {
@@ -335,6 +558,31 @@ class NeteaseApiClient(
             Result.success(Unit)
         } else {
             val msg = obj.str("message") ?: obj.str("msg") ?: "删除失败（错误码 $code）"
+            Result.failure(IllegalStateException(msg))
+        }
+    }
+
+    /**
+     * 收藏 / 取消收藏他人歌单，同步至网易云账号。
+     */
+    suspend fun setPlaylistSubscribed(playlistId: Long, subscribe: Boolean): Result<Unit> {
+        val action = if (subscribe) "subscribe" else "unsubscribe"
+        val payload = buildJsonObject {
+            put("id", playlistId)
+        }
+        val weResp = postWeApi("/weapi/playlist/$action", payload)
+        val obj = if (weResp != null && weResp.int("code") == 200) {
+            weResp
+        } else {
+            postEApi("/api/playlist/$action", payload) ?: weResp
+        } ?: return Result.failure(IllegalStateException("网络异常，请稍后重试"))
+
+        val code = obj.int("code", -1)
+        return if (code == 200) {
+            Result.success(Unit)
+        } else {
+            val defaultMsg = if (subscribe) "收藏歌单失败（错误码 $code）" else "取消收藏失败（错误码 $code）"
+            val msg = obj.str("message") ?: obj.str("msg") ?: defaultMsg
             Result.failure(IllegalStateException(msg))
         }
     }
@@ -630,6 +878,32 @@ class NeteaseApiClient(
             description = albumObj.str("description").orEmpty(),
             tracks = songs
         )
+    }
+
+    suspend fun getSubscribedArtists(limit: Int = 20): List<ArtistBrief> {
+        val obj = postWeApi(
+            "/weapi/artist/sublist",
+            buildJsonObject {
+                put("limit", limit)
+                put("offset", 0)
+                put("total", true)
+            }
+        ) ?: return emptyList()
+        val arr = obj["data"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonObject)?.let(::parseArtistBrief) }
+    }
+
+    suspend fun getTopArtists(limit: Int = 12): List<ArtistBrief> {
+        val obj = postWeApi(
+            "/weapi/artist/top",
+            buildJsonObject {
+                put("limit", limit)
+                put("offset", 0)
+                put("total", true)
+            }
+        ) ?: return emptyList()
+        val arr = obj["artists"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonObject)?.let(::parseArtistBrief) }
     }
 
     suspend fun getSubscribedArtistIds(): Set<Long> {

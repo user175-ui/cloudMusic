@@ -68,15 +68,24 @@ data class SearchHistoryEntity(
 @Dao
 interface MusicDao {
 
-    // 最近播放
-    @Query("SELECT * FROM recent_plays ORDER BY lastPlayedAt DESC LIMIT 50")
+    // 最近播放（上限 300 首）
+    @Query("SELECT * FROM recent_plays ORDER BY lastPlayedAt DESC LIMIT 300")
     fun observeRecentPlays(): Flow<List<RecentPlayEntity>>
+
+    @Query("SELECT * FROM recent_plays ORDER BY lastPlayedAt DESC LIMIT :limit")
+    suspend fun getAllRecentPlays(limit: Int = 300): List<RecentPlayEntity>
 
     @Query("SELECT * FROM recent_plays WHERE trackId = :id LIMIT 1")
     suspend fun getRecentPlay(id: Long): RecentPlayEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRecentPlay(entity: RecentPlayEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecentPlays(entities: List<RecentPlayEntity>)
+
+    @Query("DELETE FROM recent_plays WHERE trackId NOT IN (SELECT trackId FROM recent_plays ORDER BY lastPlayedAt DESC LIMIT :limit)")
+    suspend fun trimRecentPlaysToLimit(limit: Int = 300)
 
     // 本地听歌时长统计
     @Query("SELECT COALESCE(listenSeconds, 0) FROM daily_listen_stats WHERE dayKey = :dayKey")

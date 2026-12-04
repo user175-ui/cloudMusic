@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,9 +27,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,6 +85,7 @@ fun LibraryScreen(
     repository: MusicRepository,
     preferredQuality: AudioQuality,
     onOpenLogin: () -> Unit,
+    onOpenRecentPlays: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -95,6 +101,7 @@ fun LibraryScreen(
     val todayListenSec by repository.observeTodayListenSeconds().collectAsState(initial = 0L)
     val totalListenSec by repository.observeTotalListenSeconds().collectAsState(initial = 0L)
     val downloads by repository.observeDownloads().collectAsState(initial = emptyList())
+    val recentPlays by repository.observeRecentPlays().collectAsState(initial = emptyList())
 
     var segment by remember { mutableIntStateOf(0) } // 0 = 自建歌单, 1 = 收藏歌单
     val likedPlaylist = remember(playlists) {
@@ -107,10 +114,6 @@ fun LibraryScreen(
         playlists.filter { !it.isMine }
     }
     val shownPlaylists = if (segment == 0) createdPlaylists else collectedPlaylists
-    var cacheBytes by remember { mutableStateOf(0L) }
-    LaunchedEffect(Unit) {
-        cacheBytes = withContext(Dispatchers.IO) { repository.downloadManager.computeCacheBytes() }
-    }
 
     LazyColumn(
         modifier = Modifier
@@ -202,7 +205,13 @@ fun LibraryScreen(
                     Row(modifier = Modifier.fillMaxWidth()) {
                         StatCell("累计听歌(首)", user.listenSongs.toString(), Modifier.weight(1f))
                         StatCell("今日听歌时长", formatListenDurationSec(todayListenSec), Modifier.weight(1f))
-                        StatCell("本机总时长", "${totalListenSec / 3600L}h ${(totalListenSec % 3600L) / 60L}m", Modifier.weight(1f))
+                        if (user.cloudListenSeconds > 0L) {
+                            val cloudHours = user.cloudListenSeconds / 3600L
+                            val cloudLabel = if (cloudHours > 0L) "${cloudHours}h" else "${(user.cloudListenSeconds / 60L).coerceAtLeast(1L)}m"
+                            StatCell("云端听歌时长", cloudLabel, Modifier.weight(1f))
+                        } else {
+                            StatCell("本机总时长", "${totalListenSec / 3600L}h ${(totalListenSec % 3600L) / 60L}m", Modifier.weight(1f))
+                        }
                     }
                 }
             } else {
@@ -295,7 +304,7 @@ fun LibraryScreen(
             }
         }
 
-        // 快捷入口行
+        // 快捷入口行（精简为 3 卡片：最近播放 / 听歌排行 / 离线下载）
         item(key = "lib_quick_tiles") {
             Row(
                 modifier = Modifier
@@ -303,9 +312,9 @@ fun LibraryScreen(
                     .fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                QuickTile("最近播放", "${recentPlays.size} 首记录", Modifier.weight(1f), onOpenRecentPlays)
                 QuickTile("听歌排行", "最近 & 周榜", Modifier.weight(1f), onOpenStats)
                 QuickTile("离线下载", "${downloads.size} 首已保存", Modifier.weight(1f), onOpenDownloads)
-                QuickTile("音质缓存", "${preferredQuality.label} · ${formatCacheSize(cacheBytes)}", Modifier.weight(1f), onOpenSettings)
             }
         }
 
@@ -477,6 +486,7 @@ fun PlaylistDetailScreen(
     playlist: Playlist,
     isLikedPlaylist: Boolean,
     repository: MusicRepository,
+    isLoggedIn: Boolean = false,
     currentTrackId: Long?,
     downloadedIds: Set<Long>,
     tracksRefreshKey: Int = 0,
@@ -484,13 +494,20 @@ fun PlaylistDetailScreen(
     onPlayTracks: (List<Track>, Int, String) -> Unit,
     onStartHeartMode: () -> Unit,
     onTrackMoreClick: (Track) -> Unit,
-    onDeletePlaylist: (Playlist) -> Unit = {}
+    onDeletePlaylist: (Playlist) -> Unit = {},
+    onRequireLogin: () -> Unit = {},
+    onToast: (String) -> Unit = {}
 ) {
     val colors = LocalCloudPulseColors.current
+    val scope = rememberCoroutineScope()
+    val userPlaylists by repository.userPlaylists.collectAsState()
+    val isMinePlaylist = playlist.isMine || userPlaylists.any { it.id == playlist.id && it.isMine }
+    val isSubscribedPlaylist = !isMinePlaylist && userPlaylists.any { it.id == playlist.id }
     val initialTracks = remember(playlist.id) { repository.peekPlaylistTracks(playlist.id) }
     var tracks by remember(playlist.id) { mutableStateOf(initialTracks?.data.orEmpty()) }
     var loading by remember(playlist.id) { mutableStateOf(initialTracks == null) }
     var showDeleteConfirm by remember(playlist.id) { mutableStateOf(false) }
+    var togglingSubscribe by remember(playlist.id) { mutableStateOf(false) }
 
     LaunchedEffect(playlist.id, tracksRefreshKey) {
         if (tracksRefreshKey > 0) {
@@ -637,7 +654,7 @@ fun PlaylistDetailScreen(
                             Spacer(Modifier.width(5.dp))
                             Text("开启心动模式", color = colors.accentRose, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
-                    } else if (playlist.isMine) {
+                    } else if (isMinePlaylist) {
                         Row(
                             modifier = Modifier
                                 .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
@@ -650,6 +667,46 @@ fun PlaylistDetailScreen(
                             Icon(Icons.Rounded.DeleteOutline, null, tint = colors.accentRose, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("删除歌单", color = colors.accentRose, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
+                                .clip(CircleShape)
+                                .clickable(enabled = !togglingSubscribe) {
+                                    if (!isLoggedIn) {
+                                        onRequireLogin()
+                                    } else {
+                                        togglingSubscribe = true
+                                        scope.launch {
+                                            val res = repository.togglePlaylistSubscribe(playlist)
+                                            togglingSubscribe = false
+                                            res.onSuccess { subNow ->
+                                                onToast(if (subNow) "已收藏歌单「${playlist.name}」" else "已取消收藏歌单")
+                                            }.onFailure { err ->
+                                                onToast(err.message ?: "操作失败，请稍后重试")
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val subTint = if (isSubscribedPlaylist) colors.accentRose else colors.fg
+                            Icon(
+                                imageVector = if (isSubscribedPlaylist) Icons.Rounded.Check else Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = subTint,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isSubscribedPlaylist) "已收藏" else "收藏歌单",
+                                color = subTint,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -673,7 +730,7 @@ fun PlaylistDetailScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (playlist.isMine) "歌单还没有歌曲，可在任意单曲「更多」中收藏进来" else "暂无曲目",
+                        text = if (isMinePlaylist) "歌单还没有歌曲，可在任意单曲「更多」中收藏进来" else "暂无曲目",
                         color = colors.fgMuted,
                         fontSize = 13.sp
                     )
@@ -879,6 +936,226 @@ fun ListeningStatsScreen(
 }
 
 /**
+ * 最近播放列表页（上限 300 首，云端 + 本机融合，纯文字极简行不显示专辑封面）。
+ */
+@Composable
+fun RecentPlaysScreen(
+    backdrop: Backdrop,
+    repository: MusicRepository,
+    currentTrackId: Long?,
+    downloadedIds: Set<Long>,
+    onBack: () -> Unit,
+    onPlayTracks: (List<Track>, Int, String) -> Unit,
+    onTrackMoreClick: (Track) -> Unit
+) {
+    val colors = LocalCloudPulseColors.current
+    val scope = rememberCoroutineScope()
+    val profile by repository.userProfile.collectAsState()
+    val recentEntities by repository.observeRecentPlays().collectAsState(initial = emptyList())
+    val tracks = remember(recentEntities) { recentEntities.map { it.toTrack() } }
+    var syncing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(profile?.userId) {
+        if (profile != null) {
+            syncing = true
+            repository.syncCloudRecentPlays()
+            syncing = false
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 180.dp)
+    ) {
+        item(key = "recent_top") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BackGlassButton(backdrop = backdrop, label = "音乐库", onClick = onBack)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${tracks.size} / 300 首",
+                        color = colors.fgMuted,
+                        fontSize = 12.sp
+                    )
+                    if (profile != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
+                                .clip(CircleShape)
+                                .clickable(enabled = !syncing) {
+                                    scope.launch {
+                                        syncing = true
+                                        repository.syncCloudRecentPlays()
+                                        syncing = false
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (syncing) {
+                                CircularProgressIndicator(color = colors.fg, strokeWidth = 1.8.dp, modifier = Modifier.size(14.dp))
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "同步网易云最近播放", tint = colors.fg, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "recent_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("最近播放", color = colors.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (profile != null) "已融合网易云云端与本机记录" else "本机播放记录（登录后同步云端）",
+                        color = colors.fgMuted,
+                        fontSize = 12.sp
+                    )
+                }
+                if (tracks.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.primaryBtnBg)
+                            .clickable { onPlayTracks(tracks, 0, "正在播放 · 最近播放") }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, null, tint = colors.primaryBtnFg, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("播放全部", color = colors.primaryBtnFg, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        if (tracks.isEmpty()) {
+            item(key = "recent_empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (syncing) {
+                        CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
+                    } else {
+                        Text("暂无最近播放记录，去听首歌吧", color = colors.fgMuted, fontSize = 14.sp)
+                    }
+                }
+            }
+        } else {
+            val lastIdx = tracks.lastIndex
+            itemsIndexed(tracks, key = { idx, t -> "recent_${t.id}_$idx" }) { idx, track ->
+                val isCurrent = track.id == currentTrackId
+                val isDownloaded = downloadedIds.contains(track.id)
+                val shape = when {
+                    lastIdx == 0 -> RoundedCornerShape(24.dp)
+                    idx == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                    idx == lastIdx -> RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(if (isCurrent) colors.contentActive else colors.contentSurface)
+                        .clickable { onPlayTracks(tracks, idx, "正在播放 · 最近播放") }
+                        .padding(
+                            start = 14.dp,
+                            end = 6.dp,
+                            top = if (idx == 0) 13.dp else 10.dp,
+                            bottom = if (idx == lastIdx) 13.dp else 10.dp
+                        ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${idx + 1}",
+                        color = if (isCurrent) colors.accentRose else colors.fgMuted,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.width(30.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = track.title,
+                                color = if (isCurrent) colors.accentRose else colors.fg,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isDownloaded) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "离线",
+                                    color = Color(0xFF34D399),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color(0x2E10B981))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                            if (track.isVipOnly) {
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "VIP",
+                                    color = Color(0xFFF59E0B),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color(0x2BF59E0B))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (track.album.isNotBlank()) "${track.artist} · ${track.album}" else track.artist,
+                            color = colors.fgSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { onTrackMoreClick(track) }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "更多操作",
+                            tint = colors.fgMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * 离线下载列表页。
  */
 @Composable
@@ -962,6 +1239,7 @@ fun DownloadsScreen(
 /**
  * 设置与外观页（深浅液态玻璃切换、音质选择、缓存管理、退出登录）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     backdrop: Backdrop,
@@ -1082,9 +1360,16 @@ fun SettingsScreen(
 
                 Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text("默认播放与下载音质", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         AudioQuality.entries.forEach { q ->
                             val act = q == audioQuality
                             Text(
@@ -1092,6 +1377,8 @@ fun SettingsScreen(
                                 color = if (act) colors.primaryBtnFg else colors.fgSecondary,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(if (act) colors.primaryBtnBg else colors.contentActive)
@@ -1099,7 +1386,7 @@ fun SettingsScreen(
                                         scope.launch { preferences.setAudioQuality(q) }
                                         onToast("默认音质已设为：${q.label}")
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 7.dp)
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
                             )
                         }
                     }

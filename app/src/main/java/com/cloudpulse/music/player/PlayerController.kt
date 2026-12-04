@@ -84,6 +84,10 @@ class PlayerController(
     private var loadJob: Job? = null
     private var refillJob: Job? = null
     private var accumulatedListenSec = 0L
+    private var activeScrobbleTrackId = 0L
+    private var activeScrobbleDurationSec = 0
+    private var activeScrobbleTicks = 0
+    private var scrobbleReportedForCurrent = false
     /** 连续取不到播放地址的次数，达到队列长度即停止自动跳歌，防止无限循环。 */
     private var consecutiveFailures = 0
 
@@ -100,6 +104,7 @@ class PlayerController(
                 )
             }
             if (playbackState == Player.STATE_ENDED) {
+                flushScrobbleIfEligible(forceComplete = true)
                 onTrackEnded()
             }
         }
@@ -141,6 +146,16 @@ class PlayerController(
                     _uiState.update { it.copy(durationMs = dur, isPlaying = mc.isPlaying) }
                     if (mc.isPlaying) {
                         accumulatedListenSec += 1 // 500ms tick -> 2 ticks = 1s
+                        if (activeScrobbleTrackId > 0L) {
+                            activeScrobbleTicks += 1
+                            // 单曲持续播放满 20 秒即即时上报一次，保证正在听时网易云最近播放也能同步看到
+                            if (!scrobbleReportedForCurrent && activeScrobbleTicks >= 40) {
+                                scrobbleReportedForCurrent = true
+                                val reportId = activeScrobbleTrackId
+                                val reportSec = activeScrobbleDurationSec.takeIf { it > 0 } ?: 20
+                                scope.launch { repository.scrobbleTrack(reportId, reportSec) }
+                            }
+                        }
                         if (accumulatedListenSec >= 10L) {
                             val toFlush = accumulatedListenSec / 2L
                             accumulatedListenSec %= 2L
@@ -397,6 +412,13 @@ class PlayerController(
         fromAutoSkip: Boolean = false
     ) {
         val track = _uiState.value.queue.getOrNull(index) ?: return
+        if (track.id != activeScrobbleTrackId) {
+            flushScrobbleIfEligible(forceComplete = false)
+            activeScrobbleTrackId = track.id
+            activeScrobbleDurationSec = (track.durationMs / 1000L).toInt().coerceAtLeast(0)
+            activeScrobbleTicks = 0
+            scrobbleReportedForCurrent = false
+        }
         if (!fromAutoSkip) consecutiveFailures = 0
         loadJob?.cancel()
         loadJob = scope.launch {
@@ -490,6 +512,25 @@ class PlayerController(
 
     fun emitToast(msg: String) {
         _toastEvents.tryEmit(msg)
+    }
+
+    private fun flushScrobbleIfEligible(forceComplete: Boolean) {
+        val trackId = activeScrobbleTrackId
+        if (trackId <= 0L) return
+        val alreadyReported = scrobbleReportedForCurrent
+        val rawSec = activeScrobbleTicks / 2
+        val durSec = activeScrobbleDurationSec
+        val playedSec = if (forceComplete && durSec > 0) maxOf(rawSec, durSec) else rawSec
+        activeScrobbleTrackId = 0L
+        activeScrobbleDurationSec = 0
+        activeScrobbleTicks = 0
+        scrobbleReportedForCurrent = false
+        if (alreadyReported && !forceComplete) return
+        val enough = playedSec >= 15 || (durSec > 0 && playedSec * 2 >= durSec)
+        if (!enough) return
+        scope.launch {
+            repository.scrobbleTrack(trackId, playedSec)
+        }
     }
 
     private fun formatCompactCount(count: Long): String = when {

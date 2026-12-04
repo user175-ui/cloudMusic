@@ -13,6 +13,8 @@ import com.cloudpulse.music.data.model.AlbumSummary
 import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.ArtistDetail
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.DiscoverCard
+import com.cloudpulse.music.data.model.DiscoverCardKind
 import com.cloudpulse.music.data.model.DiscoverSnapshot
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.LyricLine
@@ -20,9 +22,12 @@ import com.cloudpulse.music.data.model.PlayRecordItem
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.QrPollResult
 import com.cloudpulse.music.data.model.SongComment
+import com.cloudpulse.music.data.model.ToplistSummary
 import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.data.model.TrackUrlInfo
 import com.cloudpulse.music.data.model.UserProfile
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,8 +49,8 @@ class MusicRepository(
         private const val HOT_SEARCH_TTL_MS = 15L * 60L * 1000L
         private const val PLAYLIST_TTL_MS = 10L * 60L * 1000L
         private const val PLAY_RECORD_TTL_MS = 10L * 60L * 1000L
-        private const val KEY_DISCOVER_USER = "discover_user"
-        private const val KEY_DISCOVER_GUEST = "discover_guest"
+        private const val KEY_DISCOVER_USER = "discover_v2_user"
+        private const val KEY_DISCOVER_GUEST = "discover_v2_guest"
         private const val KEY_HOT_SEARCH = "hot_search"
     }
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
@@ -153,25 +158,278 @@ class MusicRepository(
         val key = discoverCacheKey(isLoggedIn)
         if (!forceRefresh) {
             pageCache.peekMemory<DiscoverSnapshot>(key, DISCOVER_TTL_MS)
-                ?.takeIf { it.isFresh }
+                ?.takeIf { it.isFresh && it.data.cards.isNotEmpty() }
                 ?.let { return it.data }
         }
-        val playlists = api.getPersonalizedPlaylists()
-        val dailySongs = if (isLoggedIn) {
-            api.getDailyRecommendSongs()
-        } else {
-            playlists.firstOrNull()?.let { getPlaylistTracks(it.id, forceRefresh = forceRefresh).take(12) }.orEmpty()
-        }
+
         val fallback = pageCache.peekMemory<DiscoverSnapshot>(key, DISCOVER_TTL_MS)?.data
-        val merged = DiscoverSnapshot(
-            playlists = playlists.ifEmpty { fallback?.playlists.orEmpty() },
-            dailySongs = dailySongs.ifEmpty { fallback?.dailySongs.orEmpty() }
-        )
-        if (merged.playlists.isNotEmpty() || merged.dailySongs.isNotEmpty()) {
-            pageCache.put(key, merged, DiscoverSnapshot.serializer())
+        return coroutineScope {
+            val hintJob = async { api.getDefaultSearchKeyword() }
+            val bannersJob = async { api.getDiscoverBanners() }
+            val playlistsJob = async { api.getPersonalizedPlaylists(limit = 10) }
+            val newSongsJob = async { api.getRecommendedNewSongs(limit = 15) }
+            val toplistsJob = async { api.getToplistsSummary() }
+            val dailyJob = async { if (isLoggedIn) api.getDailyRecommendSongs() else emptyList() }
+            val artistsJob = async {
+                if (isLoggedIn) {
+                    api.getSubscribedArtists(limit = 8).ifEmpty { api.getTopArtists(limit = 8) }
+                } else {
+                    api.getTopArtists(limit = 8)
+                }
+            }
+            val mandopopJob = async { api.getCategoryPlaylists("华语", limit = 2) }
+            val cantopopJob = async { api.getCategoryPlaylists("粤语", limit = 2) }
+            val pureMusicJob = async { api.getCategoryPlaylists("轻音乐", limit = 2) }
+
+            val playlists = playlistsJob.await().ifEmpty { fallback?.playlists.orEmpty() }
+            val newSongs = newSongsJob.await().ifEmpty { fallback?.newSongs.orEmpty() }
+            val toplists = toplistsJob.await()
+            val dailySongs = dailyJob.await().ifEmpty { fallback?.dailySongs.orEmpty() }
+            val artists = artistsJob.await()
+            val mandopop = mandopopJob.await()
+            val cantopop = cantopopJob.await()
+            val pureMusic = pureMusicJob.await()
+            val banners = bannersJob.await().ifEmpty { fallback?.banners.orEmpty() }
+            val searchHint = hintJob.await()
+                ?: peekHotSearchList()?.data?.firstOrNull()?.keyword
+                ?: fallback?.searchHint
+                ?: "搜索单曲、歌手、歌单"
+
+            val builtCards = buildDiscoverCards(
+                isLoggedIn = isLoggedIn,
+                playlists = playlists,
+                dailySongs = dailySongs,
+                newSongs = newSongs,
+                toplists = toplists,
+                artists = artists,
+                mandopop = mandopop.firstOrNull(),
+                cantopop = cantopop.firstOrNull(),
+                pureMusic = pureMusic.firstOrNull()
+            ).ifEmpty { fallback?.cards.orEmpty() }
+
+            val merged = DiscoverSnapshot(
+                searchHint = searchHint,
+                banners = banners,
+                cards = builtCards,
+                playlists = playlists,
+                dailySongs = dailySongs,
+                newSongs = newSongs
+            )
+            if (merged.cards.isNotEmpty() || merged.banners.isNotEmpty()) {
+                pageCache.put(key, merged, DiscoverSnapshot.serializer())
+            }
+            merged
         }
-        return merged
     }
+
+    private fun buildDiscoverCards(
+        isLoggedIn: Boolean,
+        playlists: List<Playlist>,
+        dailySongs: List<Track>,
+        newSongs: List<Track>,
+        toplists: List<ToplistSummary>,
+        artists: List<ArtistBrief>,
+        mandopop: Playlist?,
+        cantopop: Playlist?,
+        pureMusic: Playlist?
+    ): List<DiscoverCard> {
+        val cards = mutableListOf<DiscoverCard>()
+        val usedPlaylistIds = mutableSetOf<Long>()
+
+        // 1. 漫游（固定首卡，复刻截图左上角「漫游 · 多样频道无限畅听」）
+        val roamCover = dailySongs.firstOrNull()?.coverUrl
+            ?: playlists.lastOrNull()?.coverUrl
+            ?: newSongs.lastOrNull()?.coverUrl
+            .orEmpty()
+        cards += DiscoverCard(
+            id = "roam",
+            title = "漫游",
+            subtitle = "多样频道无限畅听",
+            coverUrl = roamCover,
+            fallbackColorArgb = 0xFF0C4A6EL,
+            kind = DiscoverCardKind.ROAM
+        )
+
+        // 2. 每日推荐（登录态优先）或首张精选氛围歌单
+        var plCursor = 0
+        fun nextPersonalizedPlaylist(): Playlist? {
+            while (plCursor < playlists.size) {
+                val candidate = playlists[plCursor++]
+                if (usedPlaylistIds.add(candidate.id)) return candidate
+            }
+            return null
+        }
+
+        if (isLoggedIn && dailySongs.isNotEmpty()) {
+            val firstSong = dailySongs.first()
+            cards += DiscoverCard(
+                id = "daily_recommend",
+                title = "每日推荐",
+                subtitle = "从${firstSong.title}听起",
+                coverUrl = dailySongs.getOrNull(1)?.coverUrl ?: firstSong.coverUrl,
+                fallbackColorArgb = 0xFF6B5839L,
+                kind = DiscoverCardKind.DAILY_SONGS
+            )
+        } else {
+            nextPersonalizedPlaylist()?.let { pl ->
+                cards += DiscoverCard(
+                    id = "pl_${pl.id}",
+                    title = pl.name,
+                    subtitle = "网易云精选推荐",
+                    coverUrl = pl.coverUrl,
+                    fallbackColorArgb = 0xFF6B5839L,
+                    kind = DiscoverCardKind.PLAYLIST,
+                    playlist = pl
+                )
+            }
+        }
+
+        // 3. 新歌新碟（复刻截图「新歌新碟 · 从 xxx 开始听」）
+        if (newSongs.isNotEmpty()) {
+            val leadArtist = newSongs.first().artist.split(" / ").firstOrNull().orEmpty().ifBlank { newSongs.first().title }
+            cards += DiscoverCard(
+                id = "new_songs",
+                title = "新歌新碟",
+                subtitle = "从${leadArtist}开始听",
+                coverUrl = newSongs.first().coverUrl,
+                fallbackColorArgb = 0xFF14161DL,
+                kind = DiscoverCardKind.NEW_SONGS
+            )
+        }
+
+        // 4. 核心热歌榜（优先 VIP 热歌榜 / 热歌榜）
+        val usedChartIds = mutableSetOf<Long>()
+        fun pickChart(predicate: (String) -> Boolean): ToplistSummary? {
+            val hit = toplists.firstOrNull { !usedChartIds.contains(it.playlist.id) && predicate(it.playlist.name) }
+                ?: toplists.firstOrNull { !usedChartIds.contains(it.playlist.id) }
+            if (hit != null) {
+                usedChartIds += hit.playlist.id
+                usedPlaylistIds += hit.playlist.id
+            }
+            return hit
+        }
+
+        pickChart { it.contains("VIP", ignoreCase = true) || it.contains("热歌") }?.let { chart ->
+            cards += DiscoverCard(
+                id = "chart_${chart.playlist.id}",
+                title = chart.playlist.name.removePrefix("云音乐"),
+                subtitle = chart.firstTrackLine.ifBlank { chart.updateFrequency.ifBlank { "全站热度实时更新" } },
+                coverUrl = chart.playlist.coverUrl,
+                fallbackColorArgb = 0xFF18181BL,
+                kind = DiscoverCardKind.PLAYLIST,
+                playlist = chart.playlist
+            )
+        }
+
+        // 5. 偏好艺人 #1
+        artists.getOrNull(0)?.let { ar ->
+            cards += DiscoverCard(
+                id = "artist_${ar.id}",
+                title = ar.name,
+                subtitle = if (ar.alias.isNotBlank()) ar.alias else "热门神曲收割机",
+                coverUrl = ar.avatarUrl,
+                fallbackColorArgb = 0xFF8C5E4CL,
+                kind = DiscoverCardKind.ARTIST,
+                artist = ar
+            )
+        }
+
+        // 6. 华语音乐坐标
+        mandopop?.takeIf { usedPlaylistIds.add(it.id) }?.let { pl ->
+            cards += DiscoverCard(
+                id = "cat_mandopop_${pl.id}",
+                title = "华语",
+                subtitle = "华语流行 音乐坐标",
+                coverUrl = pl.coverUrl,
+                fallbackColorArgb = 0xFF475569L,
+                kind = DiscoverCardKind.PLAYLIST,
+                playlist = pl
+            )
+        }
+
+        // 7. 偏好艺人 #2
+        artists.getOrNull(1)?.let { ar ->
+            cards += DiscoverCard(
+                id = "artist_${ar.id}",
+                title = ar.name,
+                subtitle = if (isLoggedIn) "从你喜欢的艺人开始听" else "高人气音乐人精选",
+                coverUrl = ar.avatarUrl,
+                fallbackColorArgb = 0xFF1F1B24L,
+                kind = DiscoverCardKind.ARTIST,
+                artist = ar
+            )
+        }
+
+        // 8. 国风榜 / 特色榜单
+        pickChart { it.contains("国风") || it.contains("古风") || it.contains("新歌") }?.let { chart ->
+            cards += DiscoverCard(
+                id = "chart_${chart.playlist.id}",
+                title = chart.playlist.name.removePrefix("云音乐"),
+                subtitle = chart.firstTrackLine.ifBlank { chart.updateFrequency.ifBlank { "潮流趋势精选" } },
+                coverUrl = chart.playlist.coverUrl,
+                fallbackColorArgb = 0xFF78350FL,
+                kind = DiscoverCardKind.PLAYLIST,
+                playlist = chart.playlist
+            )
+        }
+
+        // 9. 粤语 & 纯音乐专区
+        cantopop?.takeIf { usedPlaylistIds.add(it.id) }?.let { pl ->
+            cards += DiscoverCard(
+                id = "cat_cantopop_${pl.id}",
+                title = "粤语",
+                subtitle = "港乐经典 黄金年代",
+                coverUrl = pl.coverUrl,
+                fallbackColorArgb = 0xFF1E3A5FL,
+                kind = DiscoverCardKind.PLAYLIST,
+                playlist = pl
+            )
+        }
+        pureMusic?.takeIf { usedPlaylistIds.add(it.id) }?.let { pl ->
+            cards += DiscoverCard(
+                id = "cat_pure_${pl.id}",
+                title = "纯音乐",
+                subtitle = "沉浸氛围 放空思绪",
+                coverUrl = pl.coverUrl,
+                fallbackColorArgb = 0xFF3F4E4FL,
+                kind = DiscoverCardKind.PLAYLIST,
+                playlist = pl
+            )
+        }
+
+        // 10. 飙升榜 + 精选氛围歌单补齐至 12 张（确保双列平齐）
+        pickChart { it.contains("飙升") }?.let { chart ->
+            cards += DiscoverCard(
+                id = "chart_${chart.playlist.id}",
+                title = chart.playlist.name.removePrefix("云音乐"),
+                subtitle = chart.firstTrackLine.ifBlank { chart.updateFrequency.ifBlank { "每日飙升热曲" } },
+                coverUrl = chart.playlist.coverUrl,
+                fallbackColorArgb = 0xFF4C1D4BL,
+                kind = DiscoverCardKind.PLAYLIST,
+                playlist = chart.playlist
+            )
+        }
+
+        val paletteFallbacks = longArrayOf(0xFF2D3A4BL, 0xFF4A3B32L, 0xFF233D4DL, 0xFF3D2C4EL)
+        var fallbackIdx = 0
+        while (cards.size < 12) {
+            val pl = nextPersonalizedPlaylist() ?: break
+            cards += DiscoverCard(
+                id = "pl_${pl.id}",
+                title = pl.name,
+                subtitle = "精选氛围歌单",
+                coverUrl = pl.coverUrl,
+                fallbackColorArgb = paletteFallbacks[fallbackIdx++ % paletteFallbacks.size],
+                kind = DiscoverCardKind.PLAYLIST,
+                playlist = pl
+            )
+        }
+        // 若总数大于 2 且为奇数，截齐为偶数保证双列收尾工整
+        return if (cards.size > 2 && cards.size % 2 != 0) cards.dropLast(1) else cards
+    }
+
+    suspend fun getSongById(songId: Long): Track? = api.getSongsDetail(listOf(songId)).firstOrNull()
+    suspend fun getPlaylistBrief(playlistId: Long): Playlist? = api.getPlaylistBrief(playlistId)
 
     suspend fun getDailyRecommendSongs(): List<Track> = api.getDailyRecommendSongs()
     suspend fun getPersonalizedPlaylists(): List<Playlist> = api.getPersonalizedPlaylists()
@@ -288,6 +546,26 @@ class MusicRepository(
             refreshUserPlaylists()
         }
         return res
+    }
+
+    suspend fun togglePlaylistSubscribe(playlist: Playlist): Result<Boolean> {
+        val currentlySub = _userPlaylists.value.any { it.id == playlist.id && !it.isMine }
+        val targetSub = !currentlySub
+        val res = api.setPlaylistSubscribed(playlist.id, targetSub)
+        return res.map {
+            _userPlaylists.value = if (targetSub) {
+                val item = playlist.copy(isMine = false)
+                if (_userPlaylists.value.any { it.id == playlist.id }) {
+                    _userPlaylists.value
+                } else {
+                    _userPlaylists.value + item
+                }
+            } else {
+                _userPlaylists.value.filterNot { it.id == playlist.id && !it.isMine }
+            }
+            refreshUserPlaylists()
+            targetSub
+        }
     }
 
     // ==================== 歌手主页、专辑详情与关注 ====================
@@ -455,6 +733,43 @@ class MusicRepository(
                 lastPlayedAt = System.currentTimeMillis()
             )
         )
+        dao.trimRecentPlaysToLimit(300)
+    }
+
+    /**
+     * 登录态下拉取网易云云端最近播放（最多 300 首）与本机记录按时间戳去重融合，保持上限 300 首。
+     */
+    suspend fun syncCloudRecentPlays(): Int {
+        if (!isLoggedIn()) return 0
+        val cloud = api.getCloudRecentSongs(limit = 300)
+        if (cloud.isEmpty()) return 0
+        val localMap = dao.getAllRecentPlays(limit = 300).associateBy { it.trackId }
+        val merged = cloud.map { (track, cloudTime) ->
+            val local = localMap[track.id]
+            RecentPlayEntity(
+                trackId = track.id,
+                title = track.title.ifBlank { local?.title.orEmpty() },
+                artist = track.artist.ifBlank { local?.artist.orEmpty() },
+                album = track.album.ifBlank { local?.album.orEmpty() },
+                coverUrl = track.coverUrl.ifBlank { local?.coverUrl.orEmpty() },
+                durationMs = track.durationMs.takeIf { it > 0L } ?: (local?.durationMs ?: 0L),
+                fee = track.fee,
+                playCount = (local?.playCount ?: 0).coerceAtLeast(1),
+                lastPlayedAt = maxOf(local?.lastPlayedAt ?: 0L, cloudTime)
+            )
+        }
+        dao.upsertRecentPlays(merged)
+        dao.trimRecentPlaysToLimit(300)
+        return merged.size
+    }
+
+    /**
+     * 后台静默向网易云上报单曲听歌打卡日志（自动附带有效歌单 sourceId，防止被服务端静默丢弃）。
+     */
+    suspend fun scrobbleTrack(trackId: Long, playedSeconds: Int): Boolean {
+        if (!isLoggedIn() || trackId <= 0L || playedSeconds <= 0) return false
+        val sourceId = getLikedPlaylistId() ?: 0L
+        return api.scrobbleTrack(trackId, sourceId, playedSeconds)
     }
 
     suspend fun addListenSeconds(deltaSec: Long) {

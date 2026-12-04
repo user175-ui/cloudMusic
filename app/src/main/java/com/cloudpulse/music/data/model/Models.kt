@@ -4,9 +4,18 @@ import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 enum class AudioQuality(val apiLevel: String, val label: String, val desc: String) {
-    STANDARD("standard", "标准", "128 kbps · 省流量，所有账号可用"),
-    EXHIGH("exhigh", "极高", "320 kbps · 均衡清晰"),
-    LOSSLESS("lossless", "无损", "FLAC 16bit · 黑胶 VIP 优先直出")
+    JYMASTER("jymaster", "超清母带", "Master 192kHz/24bit · SVIP 专属"),
+    SKY("sky", "沉浸环绕声", "Surround Audio 5.1 声道 · SVIP 专属"),
+    JYEFFECT("jyeffect", "高清臻音", "Spatial Audio 96kHz/24bit · VIP"),
+    HIRES("hires", "Hi-Res", "高解析度无损 · 黑胶 VIP"),
+    LOSSLESS("lossless", "无损 SQ", "FLAC 48kHz/16bit · 黑胶 VIP"),
+    EXHIGH("exhigh", "极高 HQ", "320 kbps · 近 CD 细节"),
+    STANDARD("standard", "标准", "128 kbps · 省流量，所有账号可用");
+
+    companion object {
+        fun fromApiLevel(level: String?): AudioQuality? =
+            entries.firstOrNull { it.apiLevel.equals(level, ignoreCase = true) }
+    }
 }
 
 enum class PlayMode(val label: String) {
@@ -99,7 +108,8 @@ data class UserProfile(
     val avatarUrl: String,
     val level: Int = 0,
     val listenSongs: Int = 0,
-    val vipType: Int = 0
+    val vipType: Int = 0,
+    val cloudListenSeconds: Long = 0L
 )
 
 @Immutable
@@ -140,9 +150,64 @@ data class HotSearchItem(
 
 @Immutable
 @Serializable
+enum class BannerTargetType {
+    SONG,
+    ALBUM,
+    PLAYLIST
+}
+
+@Immutable
+@Serializable
+data class DiscoverBanner(
+    val id: String,
+    val imageUrl: String,
+    val typeTitle: String = "",
+    val targetType: BannerTargetType,
+    val targetId: Long,
+    val song: Track? = null
+)
+
+@Immutable
+@Serializable
+enum class DiscoverCardKind {
+    ROAM,
+    DAILY_SONGS,
+    NEW_SONGS,
+    PLAYLIST,
+    ARTIST,
+    ALBUM
+}
+
+@Immutable
+@Serializable
+data class DiscoverCard(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val coverUrl: String,
+    val fallbackColorArgb: Long = 0xFF1A2234L,
+    val kind: DiscoverCardKind,
+    val playlist: Playlist? = null,
+    val artist: ArtistBrief? = null,
+    val album: AlbumSummary? = null
+)
+
+@Immutable
+data class ToplistSummary(
+    val playlist: Playlist,
+    val firstTrackLine: String = "",
+    val updateFrequency: String = ""
+)
+
+@Immutable
+@Serializable
 data class DiscoverSnapshot(
+    val searchHint: String = "",
+    val banners: List<DiscoverBanner> = emptyList(),
+    val cards: List<DiscoverCard> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
-    val dailySongs: List<Track> = emptyList()
+    val dailySongs: List<Track> = emptyList(),
+    val newSongs: List<Track> = emptyList()
 )
 
 data class QrPollResult(

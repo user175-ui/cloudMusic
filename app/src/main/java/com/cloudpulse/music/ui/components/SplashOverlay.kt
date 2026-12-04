@@ -38,10 +38,10 @@ import kotlin.math.sin
 
 private const val LOGICAL_W = 430f
 private const val LOGICAL_H = 932f
-private const val TOTAL_DURATION_MS = 6450f
+private const val TOTAL_DURATION_MS = 6810f
 
 /**
- * CloudPulse 专属原生启动动画（Apple hello 风格手写「Welcome Jay」+ 流光引导丝带 + 古典高音谱号「𝄞」）。
+ * CloudPulse 专属原生启动动画（Apple hello 风格手写「Welcome Cloud」+ 流光引导丝带 + 古典高音谱号「𝄞」）。
  * 采用 Jetpack Compose 原生 Canvas + PathMeasure 120Hz 矢量绘制，纯黑 OLED 底色，零外部依赖；
  * 支持任意时刻轻点屏幕丝滑跳过。
  */
@@ -100,27 +100,27 @@ fun CloudPulseSplashOverlay(
             val offsetY = (size.height - LOGICAL_H * scale) / 2f
             val t = elapsedMs
 
-            // 1. 第一段：竖屏两行 Welcome / Jay
+            // 1. 第一段：竖屏两行 Welcome / Cloud
             val pW = easeInOutSine(clamp01((t - 180f) / 520f))
             val pElcome = easeInOutSine(clamp01((t - 740f) / 1440f))
-            val pJ = easeInOutCubic(clamp01((t - 2280f) / 460f))
-            val pAy = easeInOutSine(clamp01((t - 2790f) / 670f))
+            val pC = easeInOutCubic(clamp01((t - 2260f) / 460f))
+            val pLoud = easeInOutSine(clamp01((t - 2770f) / 1050f))
 
             // 2. 文字轻柔上浮淡出
-            val pTextOut = easeOutCubic(clamp01((t - 3460f) / 860f))
+            val pTextOut = easeOutCubic(clamp01((t - 3820f) / 860f))
             val textAlpha = (1f - pTextOut).coerceIn(0f, 1f)
             val textTranslateY = -28f * pTextOut
             val textScale = 1f - 0.03f * pTextOut
 
-            // 3. y 尾笔大圆弧流光引导丝带
-            val pRibHead = easeInOutCubic(clamp01((t - 3430f) / 690f))
-            val pRibTail = easeInOutCubic(clamp01((t - 3740f) / 740f))
+            // 3. d 尾笔大圆弧流光引导丝带
+            val pRibHead = easeInOutCubic(clamp01((t - 3790f) / 690f))
+            val pRibTail = easeInOutCubic(clamp01((t - 4100f) / 740f))
 
             // 4. 第二段：居中一笔画高音谱号 𝄞 + 呼吸定格
-            val pClef = easeInOutSine(clamp01((t - 4090f) / 1630f))
-            val clefFloatT = clamp01((t - 5500f) / 950f)
-            val clefLiftY = if (t > 5500f) -8f * easeOutCubic(clefFloatT) else 0f
-            val clefBreathScale = if (t > 5500f) 1f + 0.024f * sin(clefFloatT * PI).toFloat() else 1f
+            val pClef = easeInOutSine(clamp01((t - 4450f) / 1630f))
+            val clefFloatT = clamp01((t - 5860f) / 950f)
+            val clefLiftY = if (t > 5860f) -8f * easeOutCubic(clefFloatT) else 0f
+            val clefBreathScale = if (t > 5860f) 1f + 0.024f * sin(clefFloatT * PI).toFloat() else 1f
 
             // 流光梯度缓慢平滑往复移动
             val textWave = sin((t / 5800f) * 2.0 * PI).toFloat()
@@ -132,7 +132,7 @@ fun CloudPulseSplashOverlay(
             native.translate(offsetX, offsetY)
             native.scale(scale, scale)
 
-            // 绘制 Welcome / Jay 文本层
+            // 绘制 Welcome / Cloud 文本层
             if (textAlpha > 0.004f) {
                 native.save()
                 native.translate(215f, 466f + textTranslateY)
@@ -141,8 +141,8 @@ fun CloudPulseSplashOverlay(
 
                 assets.drawStrokeSegment(native, assets.w, 0f, pW, 8.4f, 11.5f, textAlpha, assets.textShader)
                 assets.drawStrokeSegment(native, assets.elcome, 0f, pElcome, 8.4f, 11.5f, textAlpha, assets.textShader)
-                assets.drawStrokeSegment(native, assets.j, 0f, pJ, 8.6f, 11.8f, textAlpha, assets.textShader)
-                assets.drawStrokeSegment(native, assets.ay, 0f, pAy, 8.6f, 11.8f, textAlpha, assets.textShader)
+                assets.drawStrokeSegment(native, assets.c, 0f, pC, 8.6f, 11.8f, textAlpha, assets.textShader)
+                assets.drawStrokeSegment(native, assets.loud, 0f, pLoud, 8.6f, 11.8f, textAlpha, assets.textShader)
 
                 native.restore()
             }
@@ -168,11 +168,11 @@ fun CloudPulseSplashOverlay(
             val tipResult = when {
                 t in 180f..700f -> assets.sampleTip(assets.w, pW, 0.85f)
                 t in 740f..2180f -> assets.sampleTip(assets.elcome, pElcome, 0.85f)
-                t in 2280f..2740f -> assets.sampleTip(assets.j, pJ, 0.85f)
-                t in 2790f..3460f -> assets.sampleTip(assets.ay, pAy, 0.90f)
-                t in 3430f..4120f -> assets.sampleTip(assets.ribbon, pRibHead, 0.95f)
-                t in 4090f..5720f -> {
-                    val fade = 1f - clamp01((t - 5520f) / 200f)
+                t in 2260f..2720f -> assets.sampleTip(assets.c, pC, 0.85f)
+                t in 2770f..3820f -> assets.sampleTip(assets.loud, pLoud, 0.90f)
+                t in 3790f..4480f -> assets.sampleTip(assets.ribbon, pRibHead, 0.95f)
+                t in 4450f..6080f -> {
+                    val fade = 1f - clamp01((t - 5880f) / 200f)
                     assets.sampleTip(assets.clef, pClef, 0.92f * fade)
                 }
                 else -> false
@@ -296,37 +296,48 @@ private class SplashVectorAssets {
         cubicTo(371.5f, 425.1f, 379.8f, 417.8f, 385.0f, 410.6f)
     })
 
-    val j = MeasuredStroke(Path().apply {
-        moveTo(166.0f, 480.7f)
-        cubicTo(178.5f, 475.0f, 192.2f, 469.3f, 202.5f, 468.2f)
-        cubicTo(207.0f, 467.6f, 207.0f, 471.6f, 204.8f, 478.5f)
-        cubicTo(196.8f, 504.7f, 188.8f, 548.0f, 180.8f, 573.1f)
-        cubicTo(175.1f, 590.2f, 162.6f, 592.5f, 159.2f, 582.2f)
-        cubicTo(155.7f, 571.9f, 169.4f, 557.1f, 189.9f, 542.3f)
+    // 第二行手写大写 C（精准居中于 Welcome 下方）
+    val c = MeasuredStroke(Path().apply {
+        moveTo(162.0f, 486.0f)
+        cubicTo(156.0f, 470.0f, 134.0f, 466.0f, 120.0f, 482.0f)
+        cubicTo(104.0f, 500.0f, 106.0f, 534.0f, 128.0f, 545.0f)
+        cubicTo(144.0f, 552.0f, 158.0f, 544.0f, 168.0f, 531.0f)
     })
 
-    val ay = MeasuredStroke(Path().apply {
-        moveTo(226.4f, 511.5f)
-        cubicTo(219.6f, 502.4f, 204.8f, 507.0f, 200.2f, 524.1f)
-        cubicTo(195.6f, 540.0f, 204.8f, 550.3f, 216.2f, 545.7f)
-        cubicTo(224.1f, 542.3f, 228.7f, 526.3f, 231.0f, 510.4f)
-        cubicTo(228.7f, 526.3f, 226.4f, 542.3f, 231.0f, 546.9f)
-        cubicTo(235.5f, 550.3f, 243.5f, 541.2f, 249.2f, 525.2f)
-        cubicTo(251.5f, 513.8f, 252.6f, 509.2f, 251.5f, 514.9f)
-        cubicTo(248.1f, 530.9f, 251.5f, 548.0f, 261.8f, 546.9f)
-        cubicTo(269.7f, 545.7f, 277.7f, 529.8f, 282.3f, 510.4f)
-        cubicTo(277.7f, 535.5f, 270.9f, 570.8f, 261.8f, 587.9f)
-        cubicTo(253.8f, 601.6f, 241.2f, 599.3f, 241.2f, 587.9f)
-        cubicTo(241.2f, 575.4f, 256.1f, 562.8f, 276.6f, 549.1f)
+    // 第二行手写连笔 loud（l-o-u-d 一气呵成，收笔顺接流光丝带）
+    val loud = MeasuredStroke(Path().apply {
+        // l
+        moveTo(168.0f, 528.0f)
+        cubicTo(180.0f, 508.0f, 198.0f, 472.0f, 190.0f, 466.0f)
+        cubicTo(182.0f, 461.0f, 173.0f, 488.0f, 173.0f, 518.0f)
+        cubicTo(173.0f, 539.0f, 179.0f, 547.0f, 189.0f, 546.0f)
+        cubicTo(199.0f, 545.0f, 206.0f, 533.0f, 212.0f, 519.0f)
+        // o
+        cubicTo(216.0f, 509.0f, 225.0f, 504.0f, 231.0f, 509.0f)
+        cubicTo(224.0f, 503.0f, 210.0f, 508.0f, 207.0f, 524.0f)
+        cubicTo(204.0f, 539.0f, 214.0f, 548.0f, 224.0f, 545.0f)
+        cubicTo(234.0f, 542.0f, 237.0f, 524.0f, 232.0f, 511.0f)
+        cubicTo(235.0f, 517.0f, 243.0f, 518.0f, 249.0f, 511.0f)
+        // u
+        cubicTo(246.0f, 525.0f, 244.0f, 546.0f, 255.0f, 546.0f)
+        cubicTo(263.0f, 546.0f, 268.0f, 528.0f, 272.0f, 510.0f)
+        cubicTo(269.0f, 526.0f, 267.0f, 543.0f, 273.0f, 546.0f)
+        cubicTo(278.0f, 548.0f, 285.0f, 539.0f, 290.0f, 525.0f)
+        // d
+        cubicTo(295.0f, 511.0f, 304.0f, 505.0f, 310.0f, 511.0f)
+        cubicTo(303.0f, 504.0f, 290.0f, 509.0f, 287.0f, 525.0f)
+        cubicTo(284.0f, 540.0f, 293.0f, 548.0f, 303.0f, 545.0f)
+        cubicTo(311.0f, 542.0f, 316.0f, 516.0f, 322.0f, 468.0f)
+        cubicTo(318.0f, 496.0f, 311.0f, 536.0f, 316.0f, 545.0f)
+        cubicTo(320.0f, 550.0f, 329.0f, 545.0f, 338.0f, 536.0f)
     })
 
-    // 精修大圆弧极光引导丝带，G1 切线圆润汇入高音谱号螺旋眼 (218, 528)
+    // 精修大圆弧极光引导丝带，自 d 尾笔 (338, 536) G1 切线圆润汇入高音谱号螺旋眼 (218, 528)
     val ribbon = MeasuredStroke(Path().apply {
-        moveTo(276.6f, 549.1f)
-        cubicTo(300.6f, 533.1f, 306.0f, 492.0f, 336.0f, 492.0f)
-        cubicTo(362.0f, 492.0f, 382.0f, 512.0f, 382.0f, 536.0f)
-        cubicTo(382.0f, 562.0f, 360.0f, 580.0f, 332.0f, 580.0f)
-        cubicTo(294.0f, 580.0f, 254.0f, 533.0f, 218.0f, 528.0f)
+        moveTo(338.0f, 536.0f)
+        cubicTo(356.0f, 518.0f, 378.0f, 512.0f, 384.0f, 534.0f)
+        cubicTo(390.0f, 558.0f, 368.0f, 582.0f, 334.0f, 582.0f)
+        cubicTo(294.0f, 582.0f, 254.0f, 533.0f, 218.0f, 528.0f)
     })
 
     // 古典一笔画高音谱号 𝄞（精准居中于 215, 466）

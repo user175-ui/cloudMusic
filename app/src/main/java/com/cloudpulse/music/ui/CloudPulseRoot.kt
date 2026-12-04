@@ -24,10 +24,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,16 +63,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -88,9 +96,10 @@ import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.AudioQuality
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.Track
+import com.cloudpulse.music.player.HeartSubMode
+import com.cloudpulse.music.ui.components.BottomTabBar
 import com.cloudpulse.music.ui.components.CloudPulseSplashOverlay
 import com.cloudpulse.music.ui.components.FluidMeshBackground
-import com.cloudpulse.music.ui.components.LiquidJellyBottomNavBar
 import com.cloudpulse.music.ui.components.LiquidMiniPlayerBar
 import com.cloudpulse.music.ui.components.MainTab
 import com.cloudpulse.music.ui.components.liquidGlass
@@ -104,6 +113,7 @@ import com.cloudpulse.music.ui.screens.LibraryScreen
 import com.cloudpulse.music.ui.screens.ListeningStatsScreen
 import com.cloudpulse.music.ui.screens.LoginSheetContent
 import com.cloudpulse.music.ui.screens.PlaylistDetailScreen
+import com.cloudpulse.music.ui.screens.RecentPlaysScreen
 import com.cloudpulse.music.ui.screens.SearchScreen
 import com.cloudpulse.music.ui.screens.SettingsScreen
 import com.cloudpulse.music.ui.theme.CloudPulseTheme
@@ -121,6 +131,7 @@ private sealed interface SubRoute {
     data class PlaylistDetail(val playlist: Playlist, val isLiked: Boolean) : SubRoute
     data class ArtistDetail(val artist: ArtistBrief) : SubRoute
     data class AlbumDetail(val album: AlbumSummary) : SubRoute
+    data object RecentPlays : SubRoute
     data object Stats : SubRoute
     data object Downloads : SubRoute
     data object Settings : SubRoute
@@ -149,8 +160,10 @@ fun CloudPulseRoot(container: AppContainer) {
     var activeTab by remember { mutableStateOf(MainTab.HEART) }
     var displayedTab by remember { mutableStateOf(MainTab.HEART) }
     var mountedTabs by remember { mutableStateOf(setOf(MainTab.HEART)) }
+    var tabReady by remember { mutableStateOf(true) }
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
     var displayedSubRoute by remember { mutableStateOf<SubRoute?>(null) }
+    var isSubRoutePopping by remember { mutableStateOf(false) }
     var playlistRefreshKey by remember { mutableIntStateOf(0) }
     var searchAutoFocus by remember { mutableStateOf(false) }
     var fullPlayerOpen by remember { mutableStateOf(false) }
@@ -173,16 +186,19 @@ fun CloudPulseRoot(container: AppContainer) {
 
     fun pushSubRoute(route: SubRoute) {
         if (subRouteStack.lastOrNull() == route) return
+        isSubRoutePopping = false
         subRouteStack = subRouteStack + route
     }
 
     fun popSubRoute() {
         if (subRouteStack.isNotEmpty()) {
+            isSubRoutePopping = true
             subRouteStack = subRouteStack.dropLast(1)
         }
     }
 
     fun clearSubRoutes() {
+        isSubRoutePopping = true
         subRouteStack = emptyList()
     }
 
@@ -212,18 +228,49 @@ fun CloudPulseRoot(container: AppContainer) {
         }
     }
 
-    // 底栏滑块先行 + 页面错峰加载：点击底栏后滑块立刻零阻塞起飞，约 95ms 后再切换并淡入目标页（快速连点自动合并跳过中间页）
+    // 仅冷启动首次进入未挂载页面时显示圆圈加载（幕后预热缓存并完成首帧布局后再淡入）；
+    // 已缓存挂载过的页面直接跳过加载动画，纯 GPU 淡入淡出秒切
     LaunchedEffect(activeTab) {
         if (displayedTab != activeTab) {
-            delay(95L)
-            displayedTab = activeTab
-            if (!mountedTabs.contains(activeTab)) {
+            val isFirstMount = !mountedTabs.contains(activeTab)
+            if (isFirstMount) {
+                tabReady = false
+                delay(140L)
+                when (activeTab) {
+                    MainTab.DISCOVER -> {
+                        val loggedIn = userProfile != null
+                        if (repository.peekDiscoverCache(loggedIn) == null) {
+                            val disk = repository.loadDiscoverSnapshot(loggedIn)
+                            if (disk == null || disk.data.cards.isEmpty()) {
+                                repository.refreshDiscoverData(loggedIn, forceRefresh = false)
+                            }
+                        }
+                    }
+
+                    MainTab.SEARCH -> {
+                        if (repository.peekHotSearchList() == null) {
+                            repository.loadHotSearchSnapshot()
+                        }
+                    }
+
+                    else -> Unit
+                }
+                displayedTab = activeTab
                 mountedTabs = mountedTabs + activeTab
+                withFrameNanos {}
+                withFrameNanos {}
+                delay(80L)
+                tabReady = true
+            } else {
+                displayedTab = activeTab
+                tabReady = true
             }
+        } else if (!tabReady) {
+            tabReady = true
         }
     }
 
-    // 系统返回键：优先收起全屏播放页，其次按二级页面回退栈逐级向左滑出返回
+    // 系统返回键：优先收起全屏播放页，其次按二级页面回退栈逐级向右滑出返回
     BackHandler(enabled = fullPlayerOpen || subRouteStack.isNotEmpty()) {
         if (fullPlayerOpen) {
             fullPlayerOpen = false
@@ -300,6 +347,7 @@ fun CloudPulseRoot(container: AppContainer) {
             animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
             label = "subOverlayProgress"
         )
+        val navBarBottomPx = WindowInsets.navigationBars.getBottom(LocalDensity.current).toFloat()
 
         Box(modifier = Modifier.fillMaxSize()) {
             // 底层背景 + 主页面内容注册为外层悬浮控件的 Liquid Glass 采样源
@@ -322,30 +370,30 @@ fun CloudPulseRoot(container: AppContainer) {
                     )
                 }
 
-                // 底层四主 Tab 常驻缓存 + 加长柔和淡出淡入（320ms 淡出 / 400ms 淡入）：
-                // 首次进入才挂载，之后常驻保留组合树与滚动位置，切换纯走 GPU alpha 零重建开销
+                // 底层四主 Tab 常驻缓存 + 就绪后淡入淡出：
+                // 首次进入在圆圈加载遮蔽下幕后完成挂载与首帧布局，加载完毕再整体平滑淡入
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            translationX = size.width * 0.16f * subOverlayProgress
+                            translationX = -size.width * 0.16f * subOverlayProgress
                             val scale = 1f - 0.03f * subOverlayProgress
                             scaleX = scale
                             scaleY = scale
                         }
+                        .bottomNavFadeMask(
+                            navBarBottomPx = navBarBottomPx,
+                            fadeHeightDp = { if (displayedTab == MainTab.HEART) 16f else 58f }
+                        )
                 ) {
                     MainTab.entries.forEach { tab ->
                         if (mountedTabs.contains(tab)) {
                             val isCurrentDisplayed = displayedTab == tab
-                            val targetAlpha = when {
-                                isCurrentDisplayed && activeTab == tab -> 1f
-                                isCurrentDisplayed && activeTab != tab -> 0.52f
-                                else -> 0f
-                            }
+                            val targetAlpha = if (isCurrentDisplayed && tabReady) 1f else 0f
                             val tabAlpha by animateFloatAsState(
                                 targetValue = targetAlpha,
                                 animationSpec = tween(
-                                    durationMillis = if (isCurrentDisplayed) 400 else 320,
+                                    durationMillis = if (targetAlpha > 0f) 260 else 160,
                                     easing = FastOutSlowInEasing
                                 ),
                                 label = "tabFade_${tab.name}"
@@ -400,19 +448,22 @@ fun CloudPulseRoot(container: AppContainer) {
                                         backdrop = bgBackdrop,
                                         repository = repository,
                                         isLoggedIn = userProfile != null,
-                                        currentTrackId = playerState.currentTrack?.id,
-                                        downloadedIds = downloadedIds,
                                         onQuickSearchClick = {
                                             activeTab = MainTab.SEARCH
                                             searchAutoFocus = true
                                         },
                                         onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
-                                        onStartHeartMode = {
+                                        onPlaySingleTrack = { track, label -> playerController.playSingleTrack(track, label) },
+                                        onStartRoam = {
                                             activeTab = MainTab.HEART
-                                            playerController.startHeartMode()
+                                            playerController.startInfiniteHeartStream(
+                                                subMode = HeartSubMode.PERSONAL_FM,
+                                                forceRefresh = true
+                                            )
                                         },
                                         onOpenPlaylist = { pushSubRoute(SubRoute.PlaylistDetail(it, false)) },
-                                        onTrackMoreClick = { actionTrack = it },
+                                        onOpenArtist = { pushSubRoute(SubRoute.ArtistDetail(it)) },
+                                        onOpenAlbum = { pushSubRoute(SubRoute.AlbumDetail(it)) },
                                         onRequireLogin = { showLoginSheet = true }
                                     )
 
@@ -434,6 +485,7 @@ fun CloudPulseRoot(container: AppContainer) {
                                         repository = repository,
                                         preferredQuality = audioQuality,
                                         onOpenLogin = { showLoginSheet = true },
+                                        onOpenRecentPlays = { pushSubRoute(SubRoute.RecentPlays) },
                                         onOpenStats = { pushSubRoute(SubRoute.Stats) },
                                         onOpenDownloads = { pushSubRoute(SubRoute.Downloads) },
                                         onOpenSettings = { pushSubRoute(SubRoute.Settings) },
@@ -449,8 +501,8 @@ fun CloudPulseRoot(container: AppContainer) {
                                         }
                                     )
                                 }
-                                // 正在淡出的旧页面屏蔽一切手势响应，防止过渡期误触旧页按钮
-                                if (!isCurrentDisplayed) {
+                                // 正在淡出或加载过渡中的页面屏蔽一切手势响应，防止误触
+                                if (!isCurrentDisplayed || !tabReady) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -469,6 +521,21 @@ fun CloudPulseRoot(container: AppContainer) {
                     }
                 }
 
+                // 切页极简圆圈加载动画（旧页淡出时柔和淡入，目标页就绪后平滑淡出）
+                AnimatedVisibility(
+                    visible = !tabReady && subRouteStack.isEmpty(),
+                    enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+                    exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    CircularProgressIndicator(
+                        color = colors.fg.copy(alpha = 0.78f),
+                        trackColor = colors.fg.copy(alpha = 0.14f),
+                        strokeWidth = 2.4.dp,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
                 // 底层景深柔光压暗遮罩（增强前后页面的立体层级感）
                 if (subOverlayProgress > 0.005f) {
                     Box(
@@ -483,16 +550,16 @@ fun CloudPulseRoot(container: AppContainer) {
                 }
 
                 // 二级页面回退栈层（歌单详情、歌手主页、专辑详情、听歌排行、离线下载、设置）：
-                // 进入时从左侧滑入，返回时向左滑出；支持多级栈逐级返回
+                // 进入时从右侧滑入，返回时向右滑出；支持多级栈逐级返回
                 AnimatedVisibility(
                     visible = subRouteStack.isNotEmpty(),
                     enter = slideInHorizontally(
                         animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
-                        initialOffsetX = { fullWidth -> -fullWidth }
+                        initialOffsetX = { fullWidth -> fullWidth }
                     ) + fadeIn(animationSpec = tween(durationMillis = 180)),
                     exit = slideOutHorizontally(
                         animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-                        targetOffsetX = { fullWidth -> -fullWidth }
+                        targetOffsetX = { fullWidth -> fullWidth }
                     ) + fadeOut(animationSpec = tween(durationMillis = 200)),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -524,17 +591,33 @@ fun CloudPulseRoot(container: AppContainer) {
                             AnimatedContent(
                                 targetState = currentSub,
                                 transitionSpec = {
-                                    (slideInHorizontally(
-                                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
-                                        initialOffsetX = { -it / 3 }
-                                    ) + fadeIn(tween(220))) togetherWith
-                                        (slideOutHorizontally(
-                                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                                            targetOffsetX = { -it / 4 }
-                                        ) + fadeOut(tween(180)))
+                                    if (isSubRoutePopping) {
+                                        (slideInHorizontally(
+                                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                            initialOffsetX = { -it / 4 }
+                                        ) + fadeIn(tween(220))) togetherWith
+                                            (slideOutHorizontally(
+                                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                                targetOffsetX = { it }
+                                            ) + fadeOut(tween(180)))
+                                    } else {
+                                        (slideInHorizontally(
+                                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                            initialOffsetX = { it }
+                                        ) + fadeIn(tween(220))) togetherWith
+                                            (slideOutHorizontally(
+                                                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                                targetOffsetX = { -it / 4 }
+                                            ) + fadeOut(tween(180)))
+                                    }
                                 },
                                 label = "subRouteStackTransition",
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .bottomNavFadeMask(
+                                        navBarBottomPx = navBarBottomPx,
+                                        fadeHeightDp = { 58f }
+                                    )
                             ) { sub ->
                                 when (sub) {
                                     is SubRoute.PlaylistDetail -> PlaylistDetailScreen(
@@ -542,6 +625,7 @@ fun CloudPulseRoot(container: AppContainer) {
                                         playlist = sub.playlist,
                                         isLikedPlaylist = sub.isLiked,
                                         repository = repository,
+                                        isLoggedIn = userProfile != null,
                                         currentTrackId = playerState.currentTrack?.id,
                                         downloadedIds = downloadedIds,
                                         tracksRefreshKey = playlistRefreshKey,
@@ -563,7 +647,9 @@ fun CloudPulseRoot(container: AppContainer) {
                                                     playerController.emitToast(err.message ?: "删除失败")
                                                 }
                                             }
-                                        }
+                                        },
+                                        onRequireLogin = { showLoginSheet = true },
+                                        onToast = { playerController.emitToast(it) }
                                     )
 
                                     is SubRoute.ArtistDetail -> ArtistDetailScreen(
@@ -590,6 +676,16 @@ fun CloudPulseRoot(container: AppContainer) {
                                         onBack = { popSubRoute() },
                                         onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
                                         onOpenArtist = { artist -> pushSubRoute(SubRoute.ArtistDetail(artist)) },
+                                        onTrackMoreClick = { actionTrack = it }
+                                    )
+
+                                    SubRoute.RecentPlays -> RecentPlaysScreen(
+                                        backdrop = subBgBackdrop,
+                                        repository = repository,
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        downloadedIds = downloadedIds,
+                                        onBack = { popSubRoute() },
+                                        onPlayTracks = { list, idx, label -> playerController.playQueue(list, idx, label) },
                                         onTrackMoreClick = { actionTrack = it }
                                     )
 
@@ -647,7 +743,7 @@ fun CloudPulseRoot(container: AppContainer) {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 82.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 60.dp)
             ) {
                 playingTrack?.let { currentPlaying ->
                     LiquidMiniPlayerBar(
@@ -676,19 +772,14 @@ fun CloudPulseRoot(container: AppContainer) {
                 }
             }
 
-            // 固定贴底的果冻导航栏：坐标恒定不变，切换页面过程中零重新测量布局
-            LiquidJellyBottomNavBar(
-                backdrop = mainBackdrop,
+            // 固定贴底的极简通栏导航栏：点击图标直切，零拖拽手势冲突
+            BottomTabBar(
                 activeTab = activeTab,
                 onSelectTab = { tab ->
                     activeTab = tab
                     clearSubRoutes()
                 },
-                forceDarkStyle = false,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                modifier = Modifier.align(Alignment.BottomCenter)
             )
 
             // 全屏沉浸式播放页
@@ -1186,3 +1277,30 @@ private fun ActionChip(
         Text(label, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
+
+/**
+ * 常驻底部渐隐蒙版：离屏合成层永久常驻不反复拆建，避免切入/切出心动页时的管线重建卡顿；
+ * 导航栏区域完全透出原生流体背景，仅在 Draw 阶段按页面调整淡化高度（心动页 16dp 避开播控键，列表页 58dp 柔化迷你播放条下方）。
+ */
+private fun Modifier.bottomNavFadeMask(
+    navBarBottomPx: Float,
+    fadeHeightDp: () -> Float = { 58f }
+): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val h = size.height
+        if (h > 1f) {
+            val clearY = (h - navBarBottomPx - 52.dp.toPx()).coerceIn(0f, h)
+            val fadeStartY = (clearY - fadeHeightDp().dp.toPx()).coerceIn(0f, clearY)
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Black,
+                    (fadeStartY / h).coerceIn(0f, 1f) to Color.Black,
+                    (clearY / h).coerceIn(0f, 1f) to Color.Transparent,
+                    1f to Color.Transparent
+                ),
+                blendMode = BlendMode.DstIn
+            )
+        }
+    }
