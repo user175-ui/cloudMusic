@@ -632,7 +632,7 @@ class NeteaseApiClient(
     }
 
     /**
-     * 获取当前歌曲全站红心收藏数（如 350w+ / 800w+）。
+     * 获取当前歌曲全站红心收藏数（优先使用精确 count，避免服务端 countDesc 超过 100w 固定截断为 100w+）。
      */
     suspend fun getSongRedCount(songId: Long): String? {
         val obj = postWeApi(
@@ -640,10 +640,9 @@ class NeteaseApiClient(
             buildJsonObject { put("songId", songId) }
         ) ?: return null
         val data = obj["data"] as? JsonObject ?: return null
-        val countDesc = data.str("countDesc")?.takeIf { it.isNotBlank() }
-        if (countDesc != null) return countDesc
         val count = data.long("count")
-        return if (count > 0L) formatBadgeCount(count) else null
+        if (count > 0L) return formatBadgeCount(count)
+        return data.str("countDesc")?.takeIf { it.isNotBlank() }
     }
 
     suspend fun getSimilarSongs(songId: Long): List<Track> {
@@ -660,9 +659,11 @@ class NeteaseApiClient(
     }
 
     private fun formatBadgeCount(count: Long): String = when {
-        count >= 100_000L -> "${count / 10_000L}w+"
-        count >= 10_000L -> "%.1fw+".format(count / 10_000.0).replace(".0w+", "w+")
-        count >= 1_000L -> "999+"
+        count >= 100_000_000L -> "${count / 100_000_000L}亿+"
+        count >= 10_000_000L -> "${(count / 10_000_000L) * 1000L}w+"
+        count >= 1_000_000L -> "${(count / 1_000_000L) * 100L}w+"
+        count >= 100_000L -> "${(count / 100_000L) * 10L}w+"
+        count >= 10_000L -> "${count / 10_000L}w+"
         count > 0L -> count.toString()
         else -> ""
     }
@@ -670,6 +671,21 @@ class NeteaseApiClient(
     // ==================== 音频直链、双语歌词、热评 ====================
 
     suspend fun getTrackUrl(songId: Long, quality: AudioQuality): TrackUrlInfo {
+        val candidates = buildList {
+            add(quality)
+            if (quality.ordinal < AudioQuality.EXHIGH.ordinal) add(AudioQuality.EXHIGH)
+            if (quality.ordinal < AudioQuality.STANDARD.ordinal) add(AudioQuality.STANDARD)
+        }
+        var lastResult = TrackUrlInfo(null, false, 0, quality.apiLevel)
+        for (targetQuality in candidates) {
+            val result = fetchTrackUrlOnce(songId, targetQuality)
+            if (!result.url.isNullOrBlank()) return result
+            lastResult = result
+        }
+        return lastResult
+    }
+
+    private suspend fun fetchTrackUrlOnce(songId: Long, quality: AudioQuality): TrackUrlInfo {
         val payload = buildJsonObject {
             put("ids", "[$songId]")
             put("level", quality.apiLevel)
@@ -695,7 +711,21 @@ class NeteaseApiClient(
     }
 
     suspend fun getLyric(songId: Long): List<LyricLine> {
-        val obj = postWeApi(
+        val eapiObj = postEApi(
+            "/api/song/lyric/v1",
+            buildJsonObject {
+                put("id", songId)
+                put("cp", false)
+                put("tv", 0)
+                put("lv", 0)
+                put("rv", 0)
+                put("kv", 0)
+                put("yv", 0)
+                put("ytv", 0)
+                put("yrv", 0)
+            }
+        )
+        val obj = eapiObj ?: postWeApi(
             "/weapi/song/lyric",
             buildJsonObject {
                 put("id", songId)
@@ -704,9 +734,20 @@ class NeteaseApiClient(
                 put("rv", -1)
             }
         ) ?: return emptyList()
+        val yrc = (obj["yrc"] as? JsonObject)?.str("lyric")
+        val ytlrc = (obj["ytlrc"] as? JsonObject)?.str("lyric")
+        val yromalrc = (obj["yromalrc"] as? JsonObject)?.str("lyric")
         val lrc = (obj["lrc"] as? JsonObject)?.str("lyric")
         val tlyric = (obj["tlyric"] as? JsonObject)?.str("lyric")
-        return LyricParser.parse(lrc, tlyric)
+        val romalrc = (obj["romalrc"] as? JsonObject)?.str("lyric")
+        return LyricParser.parse(
+            lrc = lrc,
+            tlyric = tlyric,
+            yrc = yrc,
+            ytlrc = ytlrc,
+            romalrc = romalrc,
+            yromalrc = yromalrc
+        )
     }
 
     suspend fun getSongComments(songId: Long, limit: Int = 25): Pair<List<SongComment>, Long> {

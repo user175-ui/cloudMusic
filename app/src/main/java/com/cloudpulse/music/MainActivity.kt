@@ -11,6 +11,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.cloudpulse.music.ui.CloudPulseRoot
 
 class MainActivity : ComponentActivity() {
@@ -29,6 +31,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             CloudPulseRoot(container = container)
         }
+    }
+
+    override fun onPause() {
+        val target = currentFocus ?: window.decorView
+        currentFocus?.clearFocus()
+        WindowCompat.getInsetsController(window, target).hide(WindowInsetsCompat.Type.ime())
+        super.onPause()
     }
 
     private fun requestNotificationPermissionIfNeeded() {

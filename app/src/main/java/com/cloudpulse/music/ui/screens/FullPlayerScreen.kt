@@ -1,7 +1,6 @@
 package com.cloudpulse.music.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,12 +9,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,7 +25,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,7 +49,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -64,32 +59,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
 import com.cloudpulse.music.data.MusicRepository
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.EqualizerConfig
 import com.cloudpulse.music.data.model.PlayMode
 import com.cloudpulse.music.data.model.SongComment
 import com.cloudpulse.music.data.model.Track
+import com.cloudpulse.music.player.EqualizerAudioProcessor
 import com.cloudpulse.music.player.HeartSubMode
 import com.cloudpulse.music.player.PlayerController
 import com.cloudpulse.music.player.PlayerUiState
+import com.cloudpulse.music.player.SleepTimerState
+import com.cloudpulse.music.ui.components.AppleMusicLyricList
+import com.cloudpulse.music.ui.components.ConnectedEqualizerPanel
 import com.cloudpulse.music.ui.components.EmbeddedCommentCountIcon
 import com.cloudpulse.music.ui.components.EmbeddedHeartCountIcon
+import com.cloudpulse.music.ui.components.EqualizerPanelColors
 import com.cloudpulse.music.ui.components.FluidMeshBackground
 import com.cloudpulse.music.ui.components.RoundedPauseIcon
 import com.cloudpulse.music.ui.components.RoundedPlayIcon
@@ -107,7 +102,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-private enum class PlayerSheetModal { NONE, SIMILAR, COMMENTS, QUEUE, QUALITY, MORE }
+private enum class PlayerSheetModal { NONE, SIMILAR, COMMENTS, QUEUE, QUALITY, EQUALIZER, SLEEP_TIMER, MORE }
 
 private data class PlayerSurfacePalette(
     val isDark: Boolean,
@@ -130,19 +125,21 @@ private data class PlayerSurfacePalette(
  * 「心动」独立整页（导航栏第一个 Tab）：
  * 无限往下推歌（心动模式 + 私人漫游双流），与全屏播放页共用 100% 统一的网易云黄金模板。
  */
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun HeartTabScreen(
     backdrop: Backdrop,
     playerState: PlayerUiState,
-    fluidColors: FluidColors,
     audioQuality: AudioQuality,
     showTranslation: Boolean,
+    equalizerConfig: EqualizerConfig,
     likedIds: Set<Long>,
     downloadedIds: Set<Long>,
     downloadingIds: Set<Long>,
     repository: MusicRepository,
     preferences: UserPreferences,
     playerController: PlayerController,
+    equalizerProcessor: EqualizerAudioProcessor,
     isVisible: Boolean = true,
     onToggleLike: (Long) -> Unit,
     onOpenTrackArtist: (Track) -> Unit = {},
@@ -154,15 +151,16 @@ fun HeartTabScreen(
         isVisible = isVisible,
         externalBackdrop = backdrop,
         playerState = playerState,
-        fluidColors = fluidColors,
         audioQuality = audioQuality,
         showTranslation = showTranslation,
+        equalizerConfig = equalizerConfig,
         isLiked = playerState.currentTrack?.let { likedIds.contains(it.id) } ?: false,
         isDownloaded = playerState.currentTrack?.let { downloadedIds.contains(it.id) } ?: false,
         isDownloading = playerState.currentTrack?.let { downloadingIds.contains(it.id) } ?: false,
         repository = repository,
         preferences = preferences,
         playerController = playerController,
+        equalizerProcessor = equalizerProcessor,
         onCollapse = {},
         onToggleLike = { playerState.currentTrack?.let { onToggleLike(it.id) } },
         onOpenTrackArtist = onOpenTrackArtist,
@@ -173,18 +171,21 @@ fun HeartTabScreen(
 /**
  * 全屏沉浸播放页（点击迷你播放条展开）：与心动页 100% 视觉模板统一。
  */
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun FullPlayerScreen(
     playerState: PlayerUiState,
-    fluidColors: FluidColors,
+    fluidColorsProvider: () -> FluidColors,
     audioQuality: AudioQuality,
     showTranslation: Boolean,
+    equalizerConfig: EqualizerConfig,
     isLiked: Boolean,
     isDownloaded: Boolean,
     isDownloading: Boolean,
     repository: MusicRepository,
     preferences: UserPreferences,
     playerController: PlayerController,
+    equalizerProcessor: EqualizerAudioProcessor,
     onCollapse: () -> Unit,
     onToggleLike: () -> Unit,
     onOpenTrackArtist: (Track) -> Unit = {},
@@ -210,7 +211,7 @@ fun FullPlayerScreen(
                 .fillMaxSize()
         ) {
             FluidMeshBackground(
-                fluidColors = fluidColors,
+                fluidColorsProvider = fluidColorsProvider,
                 scrimColor = Color(0x6608090F),
                 baseBackground = Color(0xFF0A0C12),
                 blobAlpha = 0.85f
@@ -222,15 +223,16 @@ fun FullPlayerScreen(
             isVisible = true,
             externalBackdrop = playerBackdrop,
             playerState = playerState,
-            fluidColors = fluidColors,
             audioQuality = audioQuality,
             showTranslation = showTranslation,
+            equalizerConfig = equalizerConfig,
             isLiked = isLiked,
             isDownloaded = isDownloaded,
             isDownloading = isDownloading,
             repository = repository,
             preferences = preferences,
             playerController = playerController,
+            equalizerProcessor = equalizerProcessor,
             onCollapse = onCollapse,
             onToggleLike = onToggleLike,
             onOpenTrackArtist = onOpenTrackArtist,
@@ -240,21 +242,23 @@ fun FullPlayerScreen(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun UnifiedNeteasePlayerView(
     isHeartTabPage: Boolean,
     isVisible: Boolean,
     externalBackdrop: Backdrop,
     playerState: PlayerUiState,
-    fluidColors: FluidColors,
     audioQuality: AudioQuality,
     showTranslation: Boolean,
+    equalizerConfig: EqualizerConfig,
     isLiked: Boolean,
     isDownloaded: Boolean,
     isDownloading: Boolean,
     repository: MusicRepository,
     preferences: UserPreferences,
     playerController: PlayerController,
+    equalizerProcessor: EqualizerAudioProcessor,
     onCollapse: () -> Unit,
     onToggleLike: () -> Unit,
     onOpenTrackArtist: (Track) -> Unit,
@@ -310,13 +314,6 @@ private fun UnifiedNeteasePlayerView(
         derivedStateOf {
             if (lyrics.isEmpty()) -1
             else lyrics.indexOfLast { it.timeMs <= positionState.value + 200L }.coerceAtLeast(0)
-        }
-    }
-
-    val lyricsListState = rememberLazyListState()
-    LaunchedEffect(activeLyricIndex, lyricsMode) {
-        if (lyricsMode && activeLyricIndex >= 0) {
-            lyricsListState.animateScrollToItem((activeLyricIndex - 1).coerceAtLeast(0))
         }
     }
 
@@ -536,7 +533,9 @@ private fun UnifiedNeteasePlayerView(
                                     isPlaying = playerState.isPlaying && isVisible,
                                     size = if (isHeartTabPage) 248.dp else 264.dp,
                                     ringColor = palette.ringColor,
-                                    onClick = { lyricsMode = true }
+                                    onClick = { lyricsMode = true },
+                                    onSwipePrev = { playerController.playPrev() },
+                                    onSwipeNext = { playerController.playNext() }
                                 )
                                 Spacer(Modifier.height(22.dp))
                                 val previewLine = playerState.lyrics.getOrNull(activeLyricIndex)?.text.orEmpty()
@@ -612,81 +611,19 @@ private fun UnifiedNeteasePlayerView(
                                         Text("纯音乐或暂无歌词（点击返回封面）", color = palette.fgSecondary, fontSize = 14.sp)
                                     }
                                 } else {
-                                    LazyColumn(
-                                        state = lyricsListState,
-                                        contentPadding = PaddingValues(top = 28.dp, bottom = 48.dp),
-                                        verticalArrangement = Arrangement.spacedBy(20.dp),
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                            .drawWithContent {
-                                                drawContent()
-                                                if (size.height > 0f) {
-                                                    val topFadeRatio = (36.dp.toPx() / size.height).coerceIn(0f, 0.25f)
-                                                    val bottomFadeRatio = (52.dp.toPx() / size.height).coerceIn(0f, 0.30f)
-                                                    drawRect(
-                                                        brush = Brush.verticalGradient(
-                                                            0f to Color.Transparent,
-                                                            topFadeRatio to Color.Black,
-                                                            (1f - bottomFadeRatio) to Color.Black,
-                                                            1f to Color.Transparent
-                                                        ),
-                                                        blendMode = BlendMode.DstIn
-                                                    )
-                                                }
-                                            }
-                                            .pointerInput(Unit) {
-                                                detectTapGestures { lyricsMode = false }
-                                            }
-                                    ) {
-                                        itemsIndexed(playerState.lyrics) { idx, line ->
-                                            val isActive = idx == activeLyricIndex
-                                            val lyricColor by animateColorAsState(
-                                                targetValue = if (isActive) palette.fg else palette.fg.copy(alpha = 0.42f),
-                                                animationSpec = tween(durationMillis = 260),
-                                                label = "lyricColor"
-                                            )
-                                            val transColor by animateColorAsState(
-                                                targetValue = if (isActive) palette.fg.copy(alpha = 0.84f) else palette.fg.copy(alpha = 0.34f),
-                                                animationSpec = tween(durationMillis = 260),
-                                                label = "lyricTransColor"
-                                            )
-                                            val lyricLayout = remember { mutableStateOf<TextLayoutResult?>(null) }
-                                            val transLayout = remember { mutableStateOf<TextLayoutResult?>(null) }
-                                            Column {
-                                                Text(
-                                                    text = line.text,
-                                                    color = lyricColor,
-                                                    fontSize = if (isActive) 22.sp else 18.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    lineHeight = 29.sp,
-                                                    onTextLayout = { lyricLayout.value = it },
-                                                    modifier = Modifier.lyricTextTap(
-                                                        timeMs = line.timeMs,
-                                                        layoutState = lyricLayout,
-                                                        onSeek = { playerController.seekTo(it) },
-                                                        onTapBlank = { lyricsMode = false }
-                                                    )
-                                                )
-                                                if (showTranslation && !line.translation.isNullOrBlank()) {
-                                                    Spacer(Modifier.height(2.dp))
-                                                    Text(
-                                                        text = line.translation,
-                                                        color = transColor,
-                                                        fontSize = 13.5.sp,
-                                                        lineHeight = 19.sp,
-                                                        onTextLayout = { transLayout.value = it },
-                                                        modifier = Modifier.lyricTextTap(
-                                                            timeMs = line.timeMs,
-                                                            layoutState = transLayout,
-                                                            onSeek = { playerController.seekTo(it) },
-                                                            onTapBlank = { lyricsMode = false }
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                    AppleMusicLyricList(
+                                        lyrics = playerState.lyrics,
+                                        activeLyricIndex = activeLyricIndex,
+                                        positionFlow = playerController.positionMs,
+                                        isPlaying = playerState.isPlaying,
+                                        isVisible = isVisible && lyricsMode,
+                                        showTranslation = showTranslation,
+                                        fgColor = palette.fg,
+                                        isDarkSurface = palette.isDark,
+                                        onSeek = { playerController.seekTo(it) },
+                                        onTapBlank = { lyricsMode = false },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                 }
                             }
                         }
@@ -789,14 +726,17 @@ private fun UnifiedNeteasePlayerView(
 
                 Spacer(Modifier.height(14.dp))
 
-                // 4. 极细精致进度条 + 中间音质切换（独立组件收集进度，避免整屏重组）
+                // 4. 极细精致进度条 + 中间音质/均衡器切换（独立组件收集进度，避免整屏重组）
                 PlayerProgressSection(
                     positionFlow = playerController.positionMs,
                     durationMs = playerState.durationMs,
                     qualityLabel = audioQuality.label,
+                    equalizerConfig = equalizerConfig,
                     fgColor = palette.fg,
+                    accentColor = palette.accentCyan,
                     onSeek = { playerController.seekTo(it) },
-                    onQualityClick = { activeModal = PlayerSheetModal.QUALITY }
+                    onQualityClick = { activeModal = PlayerSheetModal.QUALITY },
+                    onEqualizerClick = { activeModal = PlayerSheetModal.EQUALIZER }
                 )
 
                 Spacer(Modifier.height(14.dp))
@@ -935,6 +875,30 @@ private fun UnifiedNeteasePlayerView(
                             onOpenTrackArtist(track)
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        MoreSheetTile(
+                            label = if (equalizerConfig.enabled) {
+                                "🎛 均衡器 (${equalizerConfig.preset.label})"
+                            } else {
+                                "🎛 均衡器 (已关闭)"
+                            },
+                            palette = palette,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            activeModal = PlayerSheetModal.EQUALIZER
+                        }
+                        MoreSheetTile(
+                            label = if (playerState.sleepTimer.isActive) {
+                                "⏱ 定时 (${playerState.sleepTimer.shortLabel})"
+                            } else {
+                                "⏱ 定时关闭"
+                            },
+                            palette = palette,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            activeModal = PlayerSheetModal.SLEEP_TIMER
+                        }
+                    }
                 }
 
                 PlayerSheetModal.SIMILAR -> SimilarSongsSheetContent(
@@ -972,6 +936,47 @@ private fun UnifiedNeteasePlayerView(
                         scope.launch { preferences.setAudioQuality(q) }
                         playerController.reloadCurrentForQuality(q)
                         playerController.emitToast("已切换为：${q.label}")
+                        activeModal = PlayerSheetModal.NONE
+                    }
+                )
+
+                PlayerSheetModal.EQUALIZER -> Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    ConnectedEqualizerPanel(
+                        config = equalizerConfig,
+                        colors = EqualizerPanelColors(
+                            fg = palette.fg,
+                            fgSecondary = palette.fgSecondary,
+                            fgMuted = palette.fgMuted,
+                            cardBg = palette.sheetCardBg,
+                            pillBg = palette.pillBg,
+                            activeBg = palette.primaryBtnBg,
+                            activeFg = palette.primaryBtnFg,
+                            accent = palette.accentCyan,
+                            trackBg = palette.ringColor
+                        ),
+                        preferences = preferences,
+                        equalizerProcessor = equalizerProcessor,
+                        onToast = { playerController.emitToast(it) }
+                    )
+                }
+
+                PlayerSheetModal.SLEEP_TIMER -> SleepTimerSheetContent(
+                    sleepTimer = playerState.sleepTimer,
+                    palette = palette,
+                    onSelectMinutes = { mins ->
+                        playerController.startSleepTimerMinutes(mins)
+                        activeModal = PlayerSheetModal.NONE
+                    },
+                    onStopAfterTrack = {
+                        playerController.enableStopAfterCurrentTrack()
+                        activeModal = PlayerSheetModal.NONE
+                    },
+                    onCancelTimer = {
+                        playerController.cancelSleepTimer()
                         activeModal = PlayerSheetModal.NONE
                     }
                 )
@@ -1265,6 +1270,85 @@ private fun QualitySheetContent(
     }
 }
 
+@Composable
+private fun SleepTimerSheetContent(
+    sleepTimer: SleepTimerState,
+    palette: PlayerSurfacePalette,
+    onSelectMinutes: (Int) -> Unit,
+    onStopAfterTrack: () -> Unit,
+    onCancelTimer: () -> Unit
+) {
+    val minutePresets = listOf(15, 30, 45, 60)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("定时关闭", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            if (sleepTimer.isActive) {
+                Text(
+                    text = "当前：${sleepTimer.shortLabel}",
+                    color = palette.accentCyan,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        minutePresets.forEach { mins ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.sheetCardBg)
+                    .clickable { onSelectMinutes(mins) }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("$mins 分钟后暂停", color = palette.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (sleepTimer.stopAfterCurrentTrack) palette.pillBg else palette.sheetCardBg)
+                .clickable(onClick = onStopAfterTrack)
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("播完当前歌曲后暂停", color = palette.fg, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+            if (sleepTimer.stopAfterCurrentTrack) {
+                Text("✓", color = palette.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        if (sleepTimer.isActive) {
+            Spacer(Modifier.height(2.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.pillBg)
+                    .clickable(onClick = onCancelTimer)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("取消定时关闭", color = palette.fg, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
 /**
  * 独立进度条与时间展示区：只在此小组件内收集高频变化的播放进度，避免触发整个播放页重组。
  */
@@ -1273,9 +1357,12 @@ private fun PlayerProgressSection(
     positionFlow: StateFlow<Long>,
     durationMs: Long,
     qualityLabel: String,
+    equalizerConfig: EqualizerConfig,
     fgColor: Color,
+    accentColor: Color,
     onSeek: (Long) -> Unit,
-    onQualityClick: () -> Unit
+    onQualityClick: () -> Unit,
+    onEqualizerClick: () -> Unit
 ) {
     val positionMs by positionFlow.collectAsState()
     val duration = durationMs.coerceAtLeast(1L)
@@ -1291,37 +1378,31 @@ private fun PlayerProgressSection(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(formatDurationMs(positionMs), color = fgColor.copy(alpha = 0.55f), fontSize = 11.sp)
-        Text(
-            text = "${qualityLabel}音质 · 点击切换",
-            color = fgColor.copy(alpha = 0.65f),
-            fontSize = 11.5.sp,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(onClick = onQualityClick)
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = qualityLabel,
+                color = fgColor.copy(alpha = 0.65f),
+                fontSize = 11.5.sp,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onQualityClick)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+            Text("·", color = fgColor.copy(alpha = 0.45f), fontSize = 11.5.sp)
+            Text(
+                text = if (equalizerConfig.enabled) equalizerConfig.preset.label else "均衡器",
+                color = if (equalizerConfig.enabled) accentColor else fgColor.copy(alpha = 0.65f),
+                fontSize = 11.5.sp,
+                fontWeight = if (equalizerConfig.enabled) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onEqualizerClick)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
         Text(formatDurationMs(duration), color = fgColor.copy(alpha = 0.55f), fontSize = 11.sp)
     }
 }
-
-private fun Modifier.lyricTextTap(
-    timeMs: Long,
-    layoutState: MutableState<TextLayoutResult?>,
-    onSeek: (Long) -> Unit,
-    onTapBlank: () -> Unit
-): Modifier = this
-    .pointerInput(timeMs) {
-        detectTapGestures { offset ->
-            val layout = layoutState.value
-            val hitText = if (layout != null && layout.lineCount > 0) {
-                val y = (offset.y - 2.dp.toPx()).coerceAtLeast(0f)
-                val lineIndex = layout.getLineForVerticalPosition(y)
-                    .coerceIn(0, layout.lineCount - 1)
-                offset.x <= layout.getLineRight(lineIndex) + 8.dp.toPx()
-            } else {
-                true
-            }
-            if (hitText) onSeek(timeMs) else onTapBlank()
-        }
-    }
-    .padding(top = 2.dp, bottom = 2.dp, end = 8.dp)

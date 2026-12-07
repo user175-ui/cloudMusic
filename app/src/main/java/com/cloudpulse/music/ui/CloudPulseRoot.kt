@@ -54,6 +54,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -79,6 +80,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -88,17 +91,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import com.cloudpulse.music.AppContainer
 import com.cloudpulse.music.data.local.GlassThemeMode
 import com.cloudpulse.music.data.model.AlbumSummary
 import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.EqualizerConfig
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.player.HeartSubMode
 import com.cloudpulse.music.ui.components.BottomTabBar
-import com.cloudpulse.music.ui.components.CloudPulseSplashOverlay
 import com.cloudpulse.music.ui.components.FluidMeshBackground
 import com.cloudpulse.music.ui.components.LiquidMiniPlayerBar
 import com.cloudpulse.music.ui.components.MainTab
@@ -122,10 +128,7 @@ import com.cloudpulse.music.ui.theme.rememberCoverFluidColors
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-
-private enum class ColdSplashStage { CHECKING, PLAYING, DISMISSED }
 
 private sealed interface SubRoute {
     data class PlaylistDetail(val playlist: Playlist, val isLiked: Boolean) : SubRoute
@@ -147,6 +150,7 @@ fun CloudPulseRoot(container: AppContainer) {
     val themeMode by preferences.themeMode.collectAsState(initial = GlassThemeMode.DARK)
     val audioQuality by preferences.audioQuality.collectAsState(initial = AudioQuality.LOSSLESS)
     val showTranslation by preferences.showLyricTranslation.collectAsState(initial = true)
+    val equalizerConfig by preferences.equalizerConfig.collectAsState(initial = EqualizerConfig())
     val playerState by playerController.uiState.collectAsState()
     val userProfile by repository.userProfile.collectAsState()
     val userPlaylists by repository.userPlaylists.collectAsState()
@@ -155,7 +159,7 @@ fun CloudPulseRoot(container: AppContainer) {
     val downloadingIds by repository.downloadManager.downloadingIds.collectAsState()
 
     val downloadedIds = remember(downloads) { downloads.map { it.id }.toSet() }
-    val fluidColors = rememberCoverFluidColors(playerState.currentTrack?.coverUrl)
+    val fluidColorsState = rememberCoverFluidColors(playerState.currentTrack?.coverUrl)
 
     var activeTab by remember { mutableStateOf(MainTab.HEART) }
     var displayedTab by remember { mutableStateOf(MainTab.HEART) }
@@ -174,8 +178,6 @@ fun CloudPulseRoot(container: AppContainer) {
     var artistPickerList by remember { mutableStateOf<List<ArtistBrief>?>(null) }
     var actionTrack by remember { mutableStateOf<Track?>(null) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
-    var coldSplashStage by remember { mutableStateOf(ColdSplashStage.CHECKING) }
-    var manualSplashPreview by remember { mutableStateOf(false) }
     var accountReady by remember { mutableStateOf(false) }
     var initialHeartTriggered by remember { mutableStateOf(false) }
 
@@ -203,6 +205,29 @@ fun CloudPulseRoot(container: AppContainer) {
     }
 
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                searchAutoFocus = false
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(activeTab, subRouteStack.size, fullPlayerOpen) {
+        if (activeTab != MainTab.SEARCH || subRouteStack.isNotEmpty() || fullPlayerOpen) {
+            searchAutoFocus = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     fun openArtistPage(artist: ArtistBrief) {
         fullPlayerOpen = false
@@ -280,23 +305,14 @@ fun CloudPulseRoot(container: AppContainer) {
     }
 
     LaunchedEffect(Unit) {
-        val splashEnabled = preferences.splashAnimationEnabled.first()
         playerController.connectIfNeeded()
-        val alreadyPlaying = playerController.uiState.value.isPlaying ||
-            playerController.uiState.value.currentTrack != null
-        coldSplashStage = if (splashEnabled && !alreadyPlaying) {
-            ColdSplashStage.PLAYING
-        } else {
-            ColdSplashStage.DISMISSED
-        }
-        // 动画播放期间后台静默刷新登录态，保持纯净静音
         repository.refreshAccountState()
         accountReady = true
     }
 
-    // 首次冷启动：待启动动画自然淡出或点击跳过后再无缝自动开播心动推歌流
-    LaunchedEffect(coldSplashStage, accountReady) {
-        if (coldSplashStage == ColdSplashStage.DISMISSED && accountReady && !initialHeartTriggered) {
+    // 首次冷启动：登录态就绪后无缝自动开播心动推歌流
+    LaunchedEffect(accountReady) {
+        if (accountReady && !initialHeartTriggered) {
             initialHeartTriggered = true
             if (playerController.uiState.value.currentTrack == null) {
                 playerController.startInfiniteHeartStream(forceRefresh = false)
@@ -315,8 +331,7 @@ fun CloudPulseRoot(container: AppContainer) {
     CloudPulseTheme(themeMode = themeMode) {
         val colors = LocalCloudPulseColors.current
         val isHeartPageVisible = activeTab == MainTab.HEART && subRouteStack.isEmpty()
-        val splashShowing = coldSplashStage != ColdSplashStage.DISMISSED || manualSplashPreview
-        val isDarkScreen = colors.isDark || fullPlayerOpen || splashShowing
+        val isDarkScreen = colors.isDark || fullPlayerOpen
 
         // 动态适配状态栏文字/图标颜色（深色背景、心动页、全屏播放页一律纯白图标）
         val view = LocalView.current
@@ -363,7 +378,7 @@ fun CloudPulseRoot(container: AppContainer) {
                         .fillMaxSize()
                 ) {
                     FluidMeshBackground(
-                        fluidColors = fluidColors,
+                        fluidColorsProvider = { fluidColorsState.value },
                         scrimColor = colors.scrim,
                         baseBackground = colors.background,
                         blobAlpha = if (colors.isDark) 0.72f else 0.72f
@@ -418,15 +433,16 @@ fun CloudPulseRoot(container: AppContainer) {
                                     MainTab.HEART -> HeartTabScreen(
                                         backdrop = bgBackdrop,
                                         playerState = playerState,
-                                        fluidColors = fluidColors,
                                         audioQuality = audioQuality,
                                         showTranslation = showTranslation,
+                                        equalizerConfig = equalizerConfig,
                                         likedIds = likedIds,
                                         downloadedIds = downloadedIds,
                                         downloadingIds = downloadingIds,
                                         repository = repository,
                                         preferences = preferences,
                                         playerController = playerController,
+                                        equalizerProcessor = container.equalizerProcessor,
                                         isVisible = isCurrentDisplayed && subRouteStack.isEmpty() && !fullPlayerOpen,
                                         onToggleLike = { trackId ->
                                             if (userProfile == null) {
@@ -448,6 +464,7 @@ fun CloudPulseRoot(container: AppContainer) {
                                         backdrop = bgBackdrop,
                                         repository = repository,
                                         isLoggedIn = userProfile != null,
+                                        isVisible = isCurrentDisplayed && subRouteStack.isEmpty() && !fullPlayerOpen,
                                         onQuickSearchClick = {
                                             activeTab = MainTab.SEARCH
                                             searchAutoFocus = true
@@ -470,7 +487,8 @@ fun CloudPulseRoot(container: AppContainer) {
                                     MainTab.SEARCH -> SearchScreen(
                                         backdrop = bgBackdrop,
                                         repository = repository,
-                                        autoFocus = searchAutoFocus && isCurrentDisplayed,
+                                        isVisible = isCurrentDisplayed && subRouteStack.isEmpty() && !fullPlayerOpen,
+                                        autoFocus = searchAutoFocus && isCurrentDisplayed && subRouteStack.isEmpty() && !fullPlayerOpen,
                                         onAutoFocusConsumed = { searchAutoFocus = false },
                                         currentTrackId = playerState.currentTrack?.id,
                                         downloadedIds = downloadedIds,
@@ -581,7 +599,7 @@ fun CloudPulseRoot(container: AppContainer) {
                                     .fillMaxSize()
                             ) {
                                 FluidMeshBackground(
-                                    fluidColors = fluidColors,
+                                    fluidColorsProvider = { fluidColorsState.value },
                                     scrimColor = colors.scrim,
                                     baseBackground = colors.background,
                                     blobAlpha = 0.72f
@@ -711,11 +729,11 @@ fun CloudPulseRoot(container: AppContainer) {
                                         backdrop = subBgBackdrop,
                                         repository = repository,
                                         preferences = preferences,
+                                        equalizerProcessor = container.equalizerProcessor,
                                         themeMode = themeMode,
                                         audioQuality = audioQuality,
                                         onBack = { popSubRoute() },
                                         onOpenLogin = { showLoginSheet = true },
-                                        onPreviewSplash = { manualSplashPreview = true },
                                         onToast = { playerController.emitToast(it) }
                                     )
                                 }
@@ -792,15 +810,17 @@ fun CloudPulseRoot(container: AppContainer) {
                 if (cur != null) {
                     FullPlayerScreen(
                         playerState = playerState,
-                        fluidColors = fluidColors,
+                        fluidColorsProvider = { fluidColorsState.value },
                         audioQuality = audioQuality,
                         showTranslation = showTranslation,
+                        equalizerConfig = equalizerConfig,
                         isLiked = likedIds.contains(cur.id),
                         isDownloaded = downloadedIds.contains(cur.id),
                         isDownloading = downloadingIds.contains(cur.id),
                         repository = repository,
                         preferences = preferences,
                         playerController = playerController,
+                        equalizerProcessor = container.equalizerProcessor,
                         onCollapse = { fullPlayerOpen = false },
                         onToggleLike = {
                             if (userProfile == null) {
@@ -842,27 +862,6 @@ fun CloudPulseRoot(container: AppContainer) {
                 }
             }
 
-            // 冷启动纯黑衔接与专属启动动画遮罩（支持轻点屏幕随时跳过）
-            when (coldSplashStage) {
-                ColdSplashStage.CHECKING -> Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black)
-                )
-
-                ColdSplashStage.PLAYING -> CloudPulseSplashOverlay(
-                    onFinished = { coldSplashStage = ColdSplashStage.DISMISSED }
-                )
-
-                ColdSplashStage.DISMISSED -> Unit
-            }
-
-            // 设置页手动触发的全屏启动动画预览（不干扰当前播放音乐）
-            if (manualSplashPreview) {
-                CloudPulseSplashOverlay(
-                    onFinished = { manualSplashPreview = false }
-                )
-            }
         }
 
         // 单曲更多操作弹窗

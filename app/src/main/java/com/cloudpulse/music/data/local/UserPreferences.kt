@@ -6,6 +6,10 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.EqualizerConfig
+import com.cloudpulse.music.data.model.EqualizerPreset
+import com.cloudpulse.music.data.model.decodeEqualizerGains
+import com.cloudpulse.music.data.model.encodeEqualizerGains
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -30,7 +34,9 @@ class UserPreferences(
         private val KEY_SHOW_TRANSLATION = booleanPreferencesKey("pref_show_lyric_trans")
         private val KEY_ALLOW_SIMULTANEOUS = booleanPreferencesKey("pref_allow_simultaneous_playback")
         private val KEY_AUDIO_CACHE_LIMIT = stringPreferencesKey("pref_audio_cache_limit")
-        private val KEY_SPLASH_ANIMATION = booleanPreferencesKey("pref_splash_animation_enabled")
+        private val KEY_EQ_ENABLED = booleanPreferencesKey("pref_eq_enabled")
+        private val KEY_EQ_PRESET = stringPreferencesKey("pref_eq_preset")
+        private val KEY_EQ_BANDS = stringPreferencesKey("pref_eq_bands")
     }
 
     val audioQuality: Flow<AudioQuality> = dataStore.data.map { prefs ->
@@ -58,9 +64,20 @@ class UserPreferences(
         AudioCacheLimit.entries.firstOrNull { it.name == saved } ?: AudioCacheLimit.MB_512
     }
 
-    /** 是否在冷启动时播放「Welcome Jay 𝄞」专属启动动画（默认开启）。 */
-    val splashAnimationEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[KEY_SPLASH_ANIMATION] ?: true
+    val equalizerConfig: Flow<EqualizerConfig> = dataStore.data.map { prefs ->
+        val enabled = prefs[KEY_EQ_ENABLED] ?: false
+        val presetName = prefs[KEY_EQ_PRESET]
+        val preset = EqualizerPreset.entries.firstOrNull { it.name == presetName } ?: EqualizerPreset.FLAT
+        val gains = if (preset == EqualizerPreset.CUSTOM) {
+            decodeEqualizerGains(prefs[KEY_EQ_BANDS])
+        } else {
+            preset.gainsDb
+        }
+        EqualizerConfig(
+            enabled = enabled,
+            preset = preset,
+            bandGainsDb = gains
+        )
     }
 
     suspend fun setAudioQuality(quality: AudioQuality) {
@@ -83,7 +100,32 @@ class UserPreferences(
         dataStore.edit { it[KEY_AUDIO_CACHE_LIMIT] = limit.name }
     }
 
-    suspend fun setSplashAnimationEnabled(enabled: Boolean) {
-        dataStore.edit { it[KEY_SPLASH_ANIMATION] = enabled }
+    suspend fun setEqualizerEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_EQ_ENABLED] = enabled }
+    }
+
+    suspend fun selectEqualizerPreset(preset: EqualizerPreset) {
+        dataStore.edit { prefs ->
+            prefs[KEY_EQ_ENABLED] = true
+            prefs[KEY_EQ_PRESET] = preset.name
+            if (preset != EqualizerPreset.CUSTOM) {
+                prefs[KEY_EQ_BANDS] = encodeEqualizerGains(preset.gainsDb)
+            }
+        }
+    }
+
+    suspend fun setEqualizerBandGains(gainsDb: List<Float>, enable: Boolean = true) {
+        dataStore.edit { prefs ->
+            prefs[KEY_EQ_ENABLED] = enable
+            prefs[KEY_EQ_PRESET] = EqualizerPreset.CUSTOM.name
+            prefs[KEY_EQ_BANDS] = encodeEqualizerGains(gainsDb)
+        }
+    }
+
+    suspend fun resetEqualizer() {
+        dataStore.edit { prefs ->
+            prefs[KEY_EQ_PRESET] = EqualizerPreset.FLAT.name
+            prefs[KEY_EQ_BANDS] = encodeEqualizerGains(EqualizerPreset.FLAT.gainsDb)
+        }
     }
 }

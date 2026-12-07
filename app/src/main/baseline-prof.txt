@@ -1,0 +1,36 @@
+# CloudPulse Music Baseline Profile
+# 覆盖冷启动、主界面渲染、Tab 切换、列表滚动、全屏播放页与核心播放链路的热点类和方法，
+# 配合 androidx.profileinstaller 在 Release 包安装时由 ART 执行 AOT 预编译，降低首帧与滑动 JIT 卡顿。
+
+# 应用启动与依赖容器
+HSPLcom/cloudpulse/music/CloudPulseApp;->**(**)**
+HSPLcom/cloudpulse/music/MainActivity;->**(**)**
+HSPLcom/cloudpulse/music/AppContainer;->**(**)**
+
+# 主界面与主题
+HSPLcom/cloudpulse/music/ui/CloudPulseRootKt;->**(**)**
+HSPLcom/cloudpulse/music/ui/CloudPulseRootKt$**;->**(**)**
+HSPLcom/cloudpulse/music/ui/theme/**;->**(**)**
+
+# 高频渲染组件（迷你播放条、底栏、单曲行、逐字歌词、播控图标）
+HSPLcom/cloudpulse/music/ui/components/**;->**(**)**
+
+# 核心业务页面（心动/全屏播放器、发现页、音乐库、搜索页、歌手与专辑页）
+HSPLcom/cloudpulse/music/ui/screens/FullPlayerScreenKt;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/FullPlayerScreenKt$**;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/DiscoverScreenKt;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/DiscoverScreenKt$**;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/LibraryScreenKt;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/LibraryScreenKt$**;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/SearchScreenKt;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/SearchScreenKt$**;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/ArtistScreensKt;->**(**)**
+HSPLcom/cloudpulse/music/ui/screens/ArtistScreensKt$**;->**(**)**
+
+# 播放控制、仓库与数据模型
+HSPLcom/cloudpulse/music/player/**;->**(**)**
+HSPLcom/cloudpulse/music/data/MusicRepository;->**(**)**
+HSPLcom/cloudpulse/music/data/MusicRepository$**;->**(**)**
+HSPLcom/cloudpulse/music/data/model/**;->**(**)**
+HSPLcom/cloudpulse/music/data/local/PageCacheStore;->**(**)**
+HSPLcom/cloudpulse/music/data/local/UserPreferences;->**(**)**

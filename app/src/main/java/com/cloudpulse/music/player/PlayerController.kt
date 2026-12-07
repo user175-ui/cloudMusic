@@ -6,19 +6,25 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.cloudpulse.music.data.MusicRepository
+import com.cloudpulse.music.data.local.AudioCacheManager
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.model.AudioQuality
 import com.cloudpulse.music.data.model.LyricLine
 import com.cloudpulse.music.data.model.PlayMode
+import com.cloudpulse.music.data.model.PlaybackSnapshot
 import com.cloudpulse.music.data.model.Track
+import com.cloudpulse.music.data.model.TrackUrlInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +46,22 @@ enum class HeartSubMode(val label: String) {
 }
 
 @Immutable
+data class SleepTimerState(
+    val remainingSeconds: Int = 0,
+    val stopAfterCurrentTrack: Boolean = false
+) {
+    val isActive: Boolean get() = remainingSeconds > 0 || stopAfterCurrentTrack
+
+    val shortLabel: String
+        get() = when {
+            stopAfterCurrentTrack -> "播完本首"
+            remainingSeconds >= 60 -> "%02d:%02d".format(remainingSeconds / 60, remainingSeconds % 60)
+            remainingSeconds > 0 -> "${remainingSeconds}s"
+            else -> ""
+        }
+}
+
+@Immutable
 data class PlayerUiState(
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
@@ -54,7 +76,8 @@ data class PlayerUiState(
     val commentCountLabel: String = "",
     val isInfiniteHeartStream: Boolean = false,
     val heartSubMode: HeartSubMode = HeartSubMode.HEART,
-    val isLoadingHeartStream: Boolean = false
+    val isLoadingHeartStream: Boolean = false,
+    val sleepTimer: SleepTimerState = SleepTimerState()
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
 }
@@ -79,24 +102,52 @@ class PlayerController(
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
+    private data class PreloadedTrack(
+        val trackId: Long,
+        val quality: AudioQuality,
+        val urlInfo: TrackUrlInfo,
+        val lyrics: List<LyricLine>,
+        val fetchedAtMs: Long
+    )
+
+    companion object {
+        private const val PRELOAD_WINDOW_MS = 20_000L
+        private const val PRELOAD_TTL_MS = 12L * 60L * 1000L
+        private const val SNAPSHOT_THROTTLE_MS = 10_000L
+    }
+
     private var mediaController: MediaController? = null
     private val controllerMutex = Mutex()
     private var loadJob: Job? = null
     private var refillJob: Job? = null
+    private var preloadJob: Job? = null
+    private var preloadedTrack: PreloadedTrack? = null
+    private var shuffleOrder: List<Int> = emptyList()
+    private var pendingRestoreLoad: Boolean = false
+    private var retriedErrorTrackId: Long = 0L
+    private var lastSnapshotSavedAtMs: Long = 0L
     private var accumulatedListenSec = 0L
+    private var sleepTickParity = 0
     private var activeScrobbleTrackId = 0L
     private var activeScrobbleDurationSec = 0
     private var activeScrobbleTicks = 0
     private var scrobbleReportedForCurrent = false
-    /** 连续取不到播放地址的次数，达到队列长度即停止自动跳歌，防止无限循环。 */
+    /** 连续取不到播放地址或播放异常的次数，达到上限即停止自动跳歌，防止无限循环。 */
     private var consecutiveFailures = 0
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _uiState.update { it.copy(isPlaying = isPlaying) }
+            if (!isPlaying) {
+                persistPlaybackSnapshot(force = true)
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                retriedErrorTrackId = 0L
+                consecutiveFailures = 0
+            }
             _uiState.update {
                 it.copy(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
@@ -108,10 +159,45 @@ class PlayerController(
                 onTrackEnded()
             }
         }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val state = _uiState.value
+            val track = state.currentTrack ?: return
+            val idx = state.currentIndex
+            if (idx !in state.queue.indices) return
+
+            if (retriedErrorTrackId != track.id) {
+                retriedErrorTrackId = track.id
+                invalidatePreload()
+                val resumePos = _positionMs.value.coerceAtLeast(0L)
+                loadAndPlayIndex(
+                    index = idx,
+                    resumePositionMs = resumePos,
+                    forceRefreshSource = true
+                )
+                return
+            }
+
+            _uiState.update { it.copy(isBuffering = false, isPlaying = false) }
+            consecutiveFailures++
+            if (shouldStopAutoSkip(consecutiveFailures, state.queue.size)) {
+                consecutiveFailures = 0
+                emitToast("当前队列连续播放失败，已暂停")
+                return
+            }
+            emitToast("「${track.title}」播放异常，自动跳过")
+            scope.launch {
+                delay(800L)
+                if (_uiState.value.currentTrack?.id == track.id) {
+                    advanceToNext(fromAutoSkip = true)
+                }
+            }
+        }
     }
 
     init {
         startProgressAndListenTimer()
+        restorePlaybackSnapshot()
     }
 
     fun connectIfNeeded() {
@@ -138,7 +224,7 @@ class PlayerController(
             while (isActive) {
                 delay(500L)
                 val mc = mediaController
-                if (mc != null) {
+                if (mc != null && !(pendingRestoreLoad && mc.mediaItemCount == 0)) {
                     val pos = mc.currentPosition.coerceAtLeast(0L)
                     val dur = mc.duration.takeIf { it > 0 } ?: _uiState.value.currentTrack?.durationMs ?: 0L
                     _positionMs.value = pos
@@ -161,7 +247,159 @@ class PlayerController(
                             accumulatedListenSec %= 2L
                             repository.addListenSeconds(toFlush)
                         }
+                        if (dur > 0L && (dur - pos) in 1_000L..PRELOAD_WINDOW_MS) {
+                            maybePreloadNextTrack()
+                        }
+                        persistPlaybackSnapshot(force = false)
                     }
+                }
+                tickSleepTimerIfNeeded()
+            }
+        }
+    }
+
+    private fun tickSleepTimerIfNeeded() {
+        val timer = _uiState.value.sleepTimer
+        if (timer.remainingSeconds <= 0) {
+            sleepTickParity = 0
+            return
+        }
+        sleepTickParity = (sleepTickParity + 1) % 2
+        if (sleepTickParity != 0) return
+
+        val nextSec = (timer.remainingSeconds - 1).coerceAtLeast(0)
+        if (nextSec == 0) {
+            _uiState.update { it.copy(sleepTimer = SleepTimerState()) }
+            mediaController?.pause()
+            persistPlaybackSnapshot(force = true)
+            emitToast("定时关闭已到，已暂停播放")
+        } else {
+            _uiState.update { it.copy(sleepTimer = timer.copy(remainingSeconds = nextSec)) }
+        }
+    }
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        if (minutes <= 0) {
+            cancelSleepTimer()
+            return
+        }
+        sleepTickParity = 0
+        _uiState.update {
+            it.copy(
+                sleepTimer = SleepTimerState(
+                    remainingSeconds = minutes * 60,
+                    stopAfterCurrentTrack = false
+                )
+            )
+        }
+        emitToast("已设置 $minutes 分钟后暂停播放")
+    }
+
+    fun enableStopAfterCurrentTrack() {
+        sleepTickParity = 0
+        _uiState.update {
+            it.copy(
+                sleepTimer = SleepTimerState(
+                    remainingSeconds = 0,
+                    stopAfterCurrentTrack = true
+                )
+            )
+        }
+        emitToast("已设置播完当前歌曲后暂停")
+    }
+
+    fun cancelSleepTimer() {
+        sleepTickParity = 0
+        if (_uiState.value.sleepTimer.isActive) {
+            _uiState.update { it.copy(sleepTimer = SleepTimerState()) }
+            emitToast("已取消定时关闭")
+        }
+    }
+
+    private fun restorePlaybackSnapshot() {
+        scope.launch {
+            val snapshot = repository.loadPlaybackSnapshot() ?: return@launch
+            if (_uiState.value.queue.isNotEmpty() || snapshot.queue.isEmpty()) return@launch
+            val safeIdx = snapshot.currentIndex.coerceIn(0, snapshot.queue.lastIndex)
+            val track = snapshot.queue[safeIdx]
+            shuffleOrder = if (snapshot.playMode == PlayMode.SHUFFLE) {
+                buildShuffleOrder(snapshot.queue.size, safeIdx)
+            } else {
+                emptyList()
+            }
+            pendingRestoreLoad = true
+            _positionMs.value = snapshot.positionMs.coerceAtLeast(0L)
+            _uiState.update {
+                it.copy(
+                    queue = snapshot.queue,
+                    currentIndex = safeIdx,
+                    playMode = snapshot.playMode,
+                    sourceLabel = snapshot.sourceLabel.ifBlank { "cloudMusic" },
+                    durationMs = track.durationMs,
+                    isPlaying = false,
+                    isBuffering = false
+                )
+            }
+            val cachedLyrics = repository.getLyric(track.id)
+            if (_uiState.value.currentTrack?.id == track.id && cachedLyrics.isNotEmpty()) {
+                _uiState.update { it.copy(lyrics = cachedLyrics) }
+            }
+        }
+    }
+
+    private fun persistPlaybackSnapshot(force: Boolean = false) {
+        val state = _uiState.value
+        if (state.queue.isEmpty() || state.currentIndex !in state.queue.indices) return
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastSnapshotSavedAtMs) < SNAPSHOT_THROTTLE_MS) return
+        lastSnapshotSavedAtMs = now
+        val snapshot = PlaybackSnapshot(
+            queue = state.queue,
+            currentIndex = state.currentIndex,
+            positionMs = _positionMs.value.coerceAtLeast(0L),
+            playMode = state.playMode,
+            sourceLabel = state.sourceLabel
+        )
+        scope.launch {
+            repository.savePlaybackSnapshot(snapshot)
+        }
+    }
+
+    private fun invalidatePreload() {
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadedTrack = null
+    }
+
+    private fun maybePreloadNextTrack() {
+        val state = _uiState.value
+        if (state.queue.size <= 1 || state.playMode == PlayMode.REPEAT_ONE) return
+        val nextIdx = computeNextIndex(state.queue.size, state.currentIndex, state.playMode, shuffleOrder)
+        val nextTrack = state.queue.getOrNull(nextIdx) ?: return
+        if (nextTrack.id == state.currentTrack?.id) return
+        if (preloadJob?.isActive == true) return
+        val cached = preloadedTrack
+        if (cached != null && cached.trackId == nextTrack.id &&
+            (System.currentTimeMillis() - cached.fetchedAtMs) < PRELOAD_TTL_MS
+        ) {
+            return
+        }
+
+        preloadJob = scope.launch {
+            val quality = preferences.audioQuality.first()
+            coroutineScope {
+                val urlDeferred = async { repository.resolvePlayableSource(nextTrack, quality) }
+                val lyricDeferred = async { repository.getLyric(nextTrack.id) }
+                val urlInfo = urlDeferred.await()
+                val lyrics = lyricDeferred.await()
+                if (!urlInfo.url.isNullOrBlank()) {
+                    preloadedTrack = PreloadedTrack(
+                        trackId = nextTrack.id,
+                        quality = quality,
+                        urlInfo = urlInfo,
+                        lyrics = lyrics,
+                        fetchedAtMs = System.currentTimeMillis()
+                    )
                 }
             }
         }
@@ -176,12 +414,20 @@ class PlayerController(
     ) {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        val targetMode = modeOverride
+            ?: if (_uiState.value.playMode == PlayMode.HEART) PlayMode.LOOP else _uiState.value.playMode
+        shuffleOrder = if (targetMode == PlayMode.SHUFFLE) {
+            buildShuffleOrder(tracks.size, safeIdx)
+        } else {
+            emptyList()
+        }
+        invalidatePreload()
         _uiState.update {
             it.copy(
                 queue = tracks,
                 currentIndex = safeIdx,
                 sourceLabel = sourceLabel,
-                playMode = modeOverride ?: if (it.playMode == PlayMode.HEART) PlayMode.LOOP else it.playMode,
+                playMode = targetMode,
                 isInfiniteHeartStream = infiniteHeartStream
             )
         }
@@ -192,6 +438,7 @@ class PlayerController(
         val currentQueue = _uiState.value.queue
         val existingIdx = currentQueue.indexOfFirst { it.id == track.id }
         if (existingIdx >= 0) {
+            invalidatePreload()
             _uiState.update { it.copy(currentIndex = existingIdx, sourceLabel = sourceLabel) }
             loadAndPlayIndex(existingIdx)
         } else {
@@ -210,7 +457,14 @@ class PlayerController(
         val insertIdx = (cur.currentIndex + 1).coerceIn(0, filtered.size)
         filtered.add(insertIdx, track)
         val newCurIdx = filtered.indexOfFirst { it.id == cur.currentTrack?.id }.coerceAtLeast(0)
+        shuffleOrder = if (cur.playMode == PlayMode.SHUFFLE) {
+            buildShuffleOrder(filtered.size, newCurIdx)
+        } else {
+            emptyList()
+        }
+        invalidatePreload()
         _uiState.update { it.copy(queue = filtered, currentIndex = newCurIdx) }
+        persistPlaybackSnapshot(force = true)
         emitToast("已将「${track.title}」设为下一首")
     }
 
@@ -341,13 +595,31 @@ class PlayerController(
     }
 
     fun togglePlayPause() {
-        val mc = mediaController ?: return
-        if (mc.isPlaying) mc.pause() else mc.play()
+        val state = _uiState.value
+        val mc = mediaController
+        if (state.currentTrack != null && (pendingRestoreLoad || mc == null || mc.mediaItemCount == 0)) {
+            loadAndPlayIndex(state.currentIndex, resumePositionMs = _positionMs.value)
+            return
+        }
+        if (mc == null) return
+        if (mc.isPlaying) {
+            mc.pause()
+            persistPlaybackSnapshot(force = true)
+        } else {
+            mc.play()
+        }
     }
 
     fun seekTo(positionMs: Long) {
-        mediaController?.seekTo(positionMs.coerceAtLeast(0L))
-        _positionMs.value = positionMs.coerceAtLeast(0L)
+        val safePos = positionMs.coerceAtLeast(0L)
+        val mc = mediaController
+        if (pendingRestoreLoad || mc == null || mc.mediaItemCount == 0) {
+            _positionMs.value = safePos
+            persistPlaybackSnapshot(force = true)
+            return
+        }
+        mc.seekTo(safePos)
+        _positionMs.value = safePos
     }
 
     fun playNext() = advanceToNext(fromAutoSkip = false)
@@ -355,10 +627,11 @@ class PlayerController(
     private fun advanceToNext(fromAutoSkip: Boolean) {
         val state = _uiState.value
         if (state.queue.isEmpty()) return
-        val nextIdx = when (state.playMode) {
-            PlayMode.SHUFFLE -> state.queue.indices.random()
-            else -> (state.currentIndex + 1) % state.queue.size
+        if (state.playMode == PlayMode.SHUFFLE && shuffleOrder.size != state.queue.size) {
+            shuffleOrder = buildShuffleOrder(state.queue.size, state.currentIndex)
         }
+        val nextIdx = computeNextIndex(state.queue.size, state.currentIndex, state.playMode, shuffleOrder)
+        if (nextIdx !in state.queue.indices) return
         _uiState.update { it.copy(currentIndex = nextIdx) }
         loadAndPlayIndex(nextIdx, fromAutoSkip = fromAutoSkip)
     }
@@ -366,7 +639,11 @@ class PlayerController(
     fun playPrev() {
         val state = _uiState.value
         if (state.queue.isEmpty()) return
-        val prevIdx = (state.currentIndex - 1 + state.queue.size) % state.queue.size
+        if (state.playMode == PlayMode.SHUFFLE && shuffleOrder.size != state.queue.size) {
+            shuffleOrder = buildShuffleOrder(state.queue.size, state.currentIndex)
+        }
+        val prevIdx = computePrevIndex(state.queue.size, state.currentIndex, state.playMode, shuffleOrder)
+        if (prevIdx !in state.queue.indices) return
         _uiState.update { it.copy(currentIndex = prevIdx) }
         loadAndPlayIndex(prevIdx)
     }
@@ -379,24 +656,39 @@ class PlayerController(
     }
 
     fun cyclePlayMode() {
-        val next = when (_uiState.value.playMode) {
+        val cur = _uiState.value
+        val next = when (cur.playMode) {
             PlayMode.LOOP -> PlayMode.SHUFFLE
             PlayMode.SHUFFLE -> PlayMode.REPEAT_ONE
             PlayMode.REPEAT_ONE, PlayMode.HEART -> PlayMode.LOOP
         }
+        shuffleOrder = if (next == PlayMode.SHUFFLE) {
+            buildShuffleOrder(cur.queue.size, cur.currentIndex)
+        } else {
+            emptyList()
+        }
+        invalidatePreload()
         _uiState.update { it.copy(playMode = next) }
+        persistPlaybackSnapshot(force = true)
         emitToast("已切换为：${next.label}")
     }
 
     fun reloadCurrentForQuality(quality: AudioQuality) {
+        invalidatePreload()
         val idx = _uiState.value.currentIndex
         if (idx in _uiState.value.queue.indices) {
             val pos = _positionMs.value
-            loadAndPlayIndex(idx, resumePositionMs = pos, qualityOverride = quality)
+            loadAndPlayIndex(idx, resumePositionMs = pos, qualityOverride = quality, forceRefreshSource = true)
         }
     }
 
     private fun onTrackEnded() {
+        if (_uiState.value.sleepTimer.stopAfterCurrentTrack) {
+            _uiState.update { it.copy(sleepTimer = SleepTimerState(), isPlaying = false) }
+            persistPlaybackSnapshot(force = true)
+            emitToast("当前歌曲已播完，定时关闭已生效")
+            return
+        }
         if (_uiState.value.playMode == PlayMode.REPEAT_ONE) {
             seekTo(0L)
             mediaController?.play()
@@ -409,9 +701,14 @@ class PlayerController(
         index: Int,
         resumePositionMs: Long = 0L,
         qualityOverride: AudioQuality? = null,
-        fromAutoSkip: Boolean = false
+        fromAutoSkip: Boolean = false,
+        forceRefreshSource: Boolean = false
     ) {
         val track = _uiState.value.queue.getOrNull(index) ?: return
+        pendingRestoreLoad = false
+        if (!forceRefreshSource) {
+            retriedErrorTrackId = 0L
+        }
         if (track.id != activeScrobbleTrackId) {
             flushScrobbleIfEligible(forceComplete = false)
             activeScrobbleTrackId = track.id
@@ -419,7 +716,7 @@ class PlayerController(
             activeScrobbleTicks = 0
             scrobbleReportedForCurrent = false
         }
-        if (!fromAutoSkip) consecutiveFailures = 0
+        if (!fromAutoSkip && !forceRefreshSource) consecutiveFailures = 0
         loadJob?.cancel()
         loadJob = scope.launch {
             _positionMs.value = resumePositionMs
@@ -433,15 +730,32 @@ class PlayerController(
                     commentCountLabel = ""
                 )
             }
+            persistPlaybackSnapshot(force = true)
 
             // 无限心动推歌队尾自动静默续杯
             maybeRefillInfiniteStream()
 
-            // 异步并发拉取：双语歌词 + 全站红心收藏数 + 评论总数
-            launch {
-                val parsedLyrics = repository.getLyric(track.id)
-                if (_uiState.value.currentTrack?.id == track.id) {
-                    _uiState.update { it.copy(lyrics = parsedLyrics) }
+            val quality = qualityOverride ?: preferences.audioQuality.first()
+            val cachedPreload = preloadedTrack?.takeIf {
+                !forceRefreshSource &&
+                    it.trackId == track.id &&
+                    it.quality == quality &&
+                    (System.currentTimeMillis() - it.fetchedAtMs) < PRELOAD_TTL_MS &&
+                    !it.urlInfo.url.isNullOrBlank()
+            }
+            if (cachedPreload != null) {
+                preloadedTrack = null
+            }
+
+            // 异步并发拉取：双语歌词（命中预载则免请求）+ 全站红心收藏数 + 评论总数
+            if (cachedPreload != null && cachedPreload.lyrics.isNotEmpty()) {
+                _uiState.update { it.copy(lyrics = cachedPreload.lyrics) }
+            } else {
+                launch {
+                    val parsedLyrics = repository.getLyric(track.id)
+                    if (_uiState.value.currentTrack?.id == track.id) {
+                        _uiState.update { it.copy(lyrics = parsedLyrics) }
+                    }
                 }
             }
             launch {
@@ -458,16 +772,15 @@ class PlayerController(
                 }
             }
 
-            val quality = qualityOverride ?: preferences.audioQuality.first()
-            val urlInfo = repository.resolvePlayableSource(track, quality)
+            val urlInfo = cachedPreload?.urlInfo ?: repository.resolvePlayableSource(track, quality)
             val audioUrl = urlInfo.url
             if (audioUrl.isNullOrBlank()) {
                 _uiState.update { it.copy(isBuffering = false, isPlaying = false) }
                 consecutiveFailures++
                 val queueSize = _uiState.value.queue.size
-                if (queueSize <= 1 || consecutiveFailures >= queueSize) {
+                if (shouldStopAutoSkip(consecutiveFailures, queueSize)) {
                     consecutiveFailures = 0
-                    emitToast("当前队列没有可播放的歌曲（均需 VIP 或暂无版权）")
+                    emitToast("当前队列暂无可播放的歌曲（均需 VIP 或网络异常）")
                     return@launch
                 }
                 emitToast("「${track.title}」暂无版权或需 VIP，自动跳过")
@@ -492,9 +805,18 @@ class PlayerController(
                 }
                 .build()
 
+            val isRemoteAudio = audioUrl.startsWith("http://", ignoreCase = true) ||
+                audioUrl.startsWith("https://", ignoreCase = true)
+            val isLikedTrack = repository.likedTrackIds.value.contains(track.id)
+
             val item = MediaItem.Builder()
                 .setMediaId(track.id.toString())
                 .setUri(audioUrl)
+                .apply {
+                    if (isRemoteAudio && isLikedTrack) {
+                        setCustomCacheKey(AudioCacheManager.likedCacheKey(track.id, quality.name))
+                    }
+                }
                 .setMediaMetadata(metadata)
                 .build()
 

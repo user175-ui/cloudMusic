@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
@@ -36,10 +38,13 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -60,15 +65,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
 import com.cloudpulse.music.data.MusicRepository
 import com.cloudpulse.music.data.local.AudioCacheLimit
 import com.cloudpulse.music.data.local.GlassThemeMode
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.EqualizerConfig
+import com.cloudpulse.music.data.model.EqualizerPreset
 import com.cloudpulse.music.data.model.PlayRecordItem
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.Track
+import com.cloudpulse.music.player.EqualizerAudioProcessor
+import com.cloudpulse.music.ui.components.ConnectedEqualizerPanel
+import com.cloudpulse.music.ui.components.EqualizerPanelColors
 import com.cloudpulse.music.ui.components.TrackRowItem
 import com.cloudpulse.music.ui.components.formatListenDurationSec
 import com.cloudpulse.music.ui.components.liquidGlass
@@ -1239,17 +1250,18 @@ fun DownloadsScreen(
 /**
  * 设置与外观页（深浅液态玻璃切换、音质选择、缓存管理、退出登录）。
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun SettingsScreen(
     backdrop: Backdrop,
     repository: MusicRepository,
     preferences: UserPreferences,
+    equalizerProcessor: EqualizerAudioProcessor,
     themeMode: GlassThemeMode,
     audioQuality: AudioQuality,
     onBack: () -> Unit,
     onOpenLogin: () -> Unit,
-    onPreviewSplash: () -> Unit,
     onToast: (String) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
@@ -1257,8 +1269,9 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val profile by repository.userProfile.collectAsState()
     val allowSimultaneous by preferences.allowSimultaneousPlayback.collectAsState(initial = true)
-    val splashEnabled by preferences.splashAnimationEnabled.collectAsState(initial = true)
     val cacheLimit by preferences.audioCacheLimit.collectAsState(initial = AudioCacheLimit.MB_512)
+    val eqConfig by preferences.equalizerConfig.collectAsState(initial = EqualizerConfig())
+    var showEqualizerSheet by remember { mutableStateOf(false) }
     var cacheBytes by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         cacheBytes = withContext(Dispatchers.IO) { repository.downloadManager.computeCacheBytes() }
@@ -1309,57 +1322,6 @@ fun SettingsScreen(
 
                 Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("启动手写动画", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("冷启动时播放 Welcome Jay 𝄞 流光动画", color = colors.fgSecondary, fontSize = 12.sp)
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "预览",
-                            color = colors.fg,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(colors.contentActive)
-                                .clickable(onClick = onPreviewSplash)
-                                .padding(horizontal = 11.dp, vertical = 5.dp)
-                        )
-                        Row(
-                            modifier = Modifier.clip(CircleShape).background(colors.contentActive).padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            listOf(true to "开", false to "关").forEach { (enabled, label) ->
-                                val act = splashEnabled == enabled
-                                Text(
-                                    text = label,
-                                    color = if (act) colors.primaryBtnFg else colors.fgSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (act) colors.primaryBtnBg else Color.Transparent)
-                                        .clickable {
-                                            scope.launch { preferences.setSplashAnimationEnabled(enabled) }
-                                            onToast(if (enabled) "已开启冷启动动画" else "已关闭冷启动动画")
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
-
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1389,6 +1351,97 @@ fun SettingsScreen(
                                     .padding(horizontal = 14.dp, vertical = 7.dp)
                             )
                         }
+                    }
+                }
+
+                Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("均衡器与音效", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(eqConfig.statusSummary, color = colors.fgSecondary, fontSize = 12.sp)
+                        }
+                        Row(
+                            modifier = Modifier.clip(CircleShape).background(colors.contentActive).padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(true to "开启", false to "关闭").forEach { (enabled, label) ->
+                                val act = eqConfig.enabled == enabled
+                                Text(
+                                    text = label,
+                                    color = if (act) colors.primaryBtnFg else colors.fgSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (act) colors.primaryBtnBg else Color.Transparent)
+                                        .clickable {
+                                            equalizerProcessor.updateConfig(eqConfig.copy(enabled = enabled))
+                                            scope.launch { preferences.setEqualizerEnabled(enabled) }
+                                            onToast(if (enabled) "均衡器已开启（${eqConfig.preset.label}）" else "均衡器已关闭")
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        EqualizerPreset.entries
+                            .filter { it != EqualizerPreset.CUSTOM || eqConfig.preset == EqualizerPreset.CUSTOM }
+                            .forEach { preset ->
+                                val act = eqConfig.enabled && eqConfig.preset == preset
+                                Text(
+                                    text = preset.label,
+                                    color = if (act) colors.primaryBtnFg else colors.fgSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (act) colors.primaryBtnBg else colors.contentActive)
+                                        .clickable {
+                                            val nextGains = if (preset == EqualizerPreset.CUSTOM) {
+                                                eqConfig.normalizedGains()
+                                            } else {
+                                                preset.gainsDb
+                                            }
+                                            equalizerProcessor.updateConfig(
+                                                EqualizerConfig(enabled = true, preset = preset, bandGainsDb = nextGains)
+                                            )
+                                            scope.launch { preferences.selectEqualizerPreset(preset) }
+                                            onToast("均衡器已切换为：${preset.label}")
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.contentActive)
+                            .clickable { showEqualizerSheet = true }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("自定义 5 段调音", color = colors.fg, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("查看曲线与滑块 ›", color = colors.fgSecondary, fontSize = 12.sp)
                     }
                 }
 
@@ -1467,7 +1520,7 @@ fun SettingsScreen(
                         Column {
                             Text("边播边存缓存", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = "已占用 ${formatCacheSize(cacheBytes)} / ${cacheLimit.label}",
+                                text = "仅缓存我喜欢的歌 · 已占用 ${formatCacheSize(cacheBytes)} / ${cacheLimit.label}",
                                 color = colors.fgSecondary,
                                 fontSize = 12.sp
                             )
@@ -1548,6 +1601,44 @@ fun SettingsScreen(
                             }
                         }
                         .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+
+    if (showEqualizerSheet) {
+        val sheetBg = if (colors.isDark) Color(0xF2141722) else Color(0xF5F5F7FC)
+        val sheetCardBg = if (colors.isDark) Color.White.copy(alpha = 0.07f) else colors.fg.copy(alpha = 0.05f)
+        val sheetPillBg = if (colors.isDark) Color.White.copy(alpha = 0.16f) else colors.fg.copy(alpha = 0.10f)
+        val accent = if (colors.isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+
+        ModalBottomSheet(
+            onDismissRequest = { showEqualizerSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = sheetBg,
+            contentColor = colors.fg
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                ConnectedEqualizerPanel(
+                    config = eqConfig,
+                    colors = EqualizerPanelColors(
+                        fg = colors.fg,
+                        fgSecondary = colors.fgSecondary,
+                        fgMuted = colors.fgMuted,
+                        cardBg = sheetCardBg,
+                        pillBg = sheetPillBg,
+                        activeBg = colors.primaryBtnBg,
+                        activeFg = colors.primaryBtnFg,
+                        accent = accent,
+                        trackBg = colors.hairline
+                    ),
+                    preferences = preferences,
+                    equalizerProcessor = equalizerProcessor,
+                    onToast = onToast
                 )
             }
         }

@@ -89,4 +89,8 @@ class TrackDownloadManager(
     suspend fun clearAudioCache() {
         audioCacheManager.clearAll()
     }
+
+    suspend fun removeTrackAudioCache(trackId: Long) {
+        audioCacheManager.removeTrackCache(trackId)
+    }
 }

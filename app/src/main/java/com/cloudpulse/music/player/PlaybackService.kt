@@ -1,17 +1,25 @@
 package com.cloudpulse.music.player
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -19,6 +27,7 @@ import androidx.media3.session.MediaSessionService
 import com.cloudpulse.music.CloudPulseApp
 import com.cloudpulse.music.MainActivity
 import com.cloudpulse.music.R
+import com.cloudpulse.music.data.local.AudioCacheManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +66,14 @@ class PlaybackService : MediaSessionService() {
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
+        // 仅对我喜欢的歌曲（带 liked_ 缓存 Key）启用边播边存，其他歌曲直连播放不落盘
+        val selectiveDataSourceFactory = DataSource.Factory {
+            LikedOnlyCacheDataSource(
+                cacheDataSource = cacheDataSourceFactory.createDataSource(),
+                upstreamDataSource = upstreamFactory.createDataSource()
+            )
+        }
+
         // 监听设置页「边播边存上限」(512MB / 1G / 3G / 5G)，实时更新缓存淘汰阈值
         serviceScope.launch {
             app.container.preferences.audioCacheLimit
@@ -66,14 +83,37 @@ class PlaybackService : MediaSessionService() {
                 }
         }
 
+        val equalizerProcessor = app.container.equalizerProcessor
+        serviceScope.launch {
+            app.container.preferences.equalizerConfig
+                .distinctUntilChanged()
+                .collect { config ->
+                    equalizerProcessor.updateConfig(config)
+                }
+        }
+
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(equalizerProcessor))
+                    .build()
+            }
+        }
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
         // 默认不抢占独占音频焦点（allowSimultaneousPlayback = true），允许与其他音源同时播放
-        val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+        val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(selectiveDataSourceFactory))
             .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -166,5 +206,49 @@ class PlaybackService : MediaSessionService() {
         }
         mediaSession = null
         super.onDestroy()
+    }
+}
+
+/**
+ * 路由数据源：仅当请求携带喜欢的歌曲缓存 Key 时走 CacheDataSource，其余直连上游不写入磁盘缓存。
+ */
+@OptIn(UnstableApi::class)
+private class LikedOnlyCacheDataSource(
+    private val cacheDataSource: DataSource,
+    private val upstreamDataSource: DataSource
+) : DataSource {
+
+    private var activeDataSource: DataSource? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        cacheDataSource.addTransferListener(transferListener)
+        upstreamDataSource.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val target = if (AudioCacheManager.isLikedCacheKey(dataSpec.key)) {
+            cacheDataSource
+        } else {
+            upstreamDataSource
+        }
+        activeDataSource = target
+        return target.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        return activeDataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+    }
+
+    override fun getUri(): Uri? = activeDataSource?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        activeDataSource?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        try {
+            activeDataSource?.close()
+        } finally {
+            activeDataSource = null
+        }
     }
 }

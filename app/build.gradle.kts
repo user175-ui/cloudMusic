@@ -14,8 +14,8 @@ android {
         applicationId = "com.cloudpulse.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "2.0.0"
+        versionCode = 8
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -64,6 +64,7 @@ dependencies {
 
     // Kyant0/AndroidLiquidGlass (WWDC25 Liquid Glass AGSL)
     implementation(libs.kyant.backdrop)
+    implementation(libs.androidx.profileinstaller)
 
     // Media3 (ExoPlayer + 后台播放 + 通知栏/锁屏/蓝牙控制)
     implementation(libs.media3.exoplayer)

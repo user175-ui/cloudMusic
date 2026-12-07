@@ -11,6 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,7 +91,7 @@ data class FluidColors(
 )
 
 @Composable
-fun rememberCoverFluidColors(coverUrl: String?): FluidColors {
+fun rememberCoverFluidColors(coverUrl: String?): State<FluidColors> {
     val context = LocalContext.current
     var target by remember { mutableStateOf(FluidColors()) }
 
@@ -122,10 +124,12 @@ fun rememberCoverFluidColors(coverUrl: String?): FluidColors {
         if (extracted != null) target = extracted
     }
 
-    val anim1 by animateColorAsState(target.primary, tween(900), label = "fluid1")
-    val anim2 by animateColorAsState(target.secondary, tween(900), label = "fluid2")
-    val anim3 by animateColorAsState(target.accent, tween(900), label = "fluid3")
-    return FluidColors(anim1, anim2, anim3)
+    val anim1 = animateColorAsState(target.primary, tween(900), label = "fluid1")
+    val anim2 = animateColorAsState(target.secondary, tween(900), label = "fluid2")
+    val anim3 = animateColorAsState(target.accent, tween(900), label = "fluid3")
+    return remember(anim1, anim2, anim3) {
+        derivedStateOf { FluidColors(anim1.value, anim2.value, anim3.value) }
+    }
 }
 
 @Composable

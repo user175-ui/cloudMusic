@@ -18,7 +18,9 @@ import com.cloudpulse.music.data.model.DiscoverCardKind
 import com.cloudpulse.music.data.model.DiscoverSnapshot
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.LyricLine
+import com.cloudpulse.music.data.model.PlayMode
 import com.cloudpulse.music.data.model.PlayRecordItem
+import com.cloudpulse.music.data.model.PlaybackSnapshot
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.QrPollResult
 import com.cloudpulse.music.data.model.SongComment
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
 
 class MusicRepository(
     private val api: NeteaseApiClient,
@@ -49,9 +52,12 @@ class MusicRepository(
         private const val HOT_SEARCH_TTL_MS = 15L * 60L * 1000L
         private const val PLAYLIST_TTL_MS = 10L * 60L * 1000L
         private const val PLAY_RECORD_TTL_MS = 10L * 60L * 1000L
+        private const val LYRIC_TTL_MS = 30L * 24L * 60L * 60L * 1000L
+        private const val PLAYBACK_SNAPSHOT_TTL_MS = 365L * 24L * 60L * 60L * 1000L
         private const val KEY_DISCOVER_USER = "discover_v2_user"
         private const val KEY_DISCOVER_GUEST = "discover_v2_guest"
         private const val KEY_HOT_SEARCH = "hot_search"
+        private const val KEY_PLAYBACK_SNAPSHOT = "playback_snapshot"
     }
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
     val userProfile: StateFlow<UserProfile?> = _userProfile.asStateFlow()
@@ -64,6 +70,8 @@ class MusicRepository(
 
     private val _subscribedArtistIds = MutableStateFlow<Set<Long>>(emptySet())
     val subscribedArtistIds: StateFlow<Set<Long>> = _subscribedArtistIds.asStateFlow()
+
+    private val redCountCache = ConcurrentHashMap<Long, String>()
 
     fun isLoggedIn(): Boolean = cookieJar.hasMusicU() && _userProfile.value != null
 
@@ -673,6 +681,7 @@ class MusicRepository(
         val ok = api.likeTrack(trackId, !currentlyLiked)
         if (ok) {
             _likedTrackIds.value = if (currentlyLiked) {
+                downloadManager.removeTrackAudioCache(trackId)
                 _likedTrackIds.value - trackId
             } else {
                 _likedTrackIds.value + trackId
@@ -690,7 +699,14 @@ class MusicRepository(
 
     suspend fun trashFmTrack(trackId: Long): Boolean = api.trashFmTrack(trackId)
 
-    suspend fun getSongRedCount(trackId: Long): String? = api.getSongRedCount(trackId)
+    fun peekSongRedCount(trackId: Long): String? = redCountCache[trackId]
+
+    suspend fun getSongRedCount(trackId: Long): String? {
+        redCountCache[trackId]?.let { return it }
+        val fresh = api.getSongRedCount(trackId)?.takeIf { it.isNotBlank() } ?: return null
+        redCountCache[trackId] = fresh
+        return fresh
+    }
 
     suspend fun getSimilarSongs(trackId: Long): List<Track> = api.getSimilarSongs(trackId)
 
@@ -707,7 +723,31 @@ class MusicRepository(
         return api.getTrackUrl(track.id, quality)
     }
 
-    suspend fun getLyric(trackId: Long): List<LyricLine> = api.getLyric(trackId)
+    suspend fun getLyric(trackId: Long): List<LyricLine> {
+        val key = "lyric_$trackId"
+        val cached = pageCache.loadSnapshot(key, LYRIC_TTL_MS, ListSerializer(LyricLine.serializer()))
+        if (cached != null && cached.isFresh && cached.data.isNotEmpty()) {
+            return cached.data
+        }
+        val fresh = api.getLyric(trackId)
+        if (fresh.isNotEmpty()) {
+            pageCache.put(key, fresh, ListSerializer(LyricLine.serializer()))
+            return fresh
+        }
+        return cached?.data.orEmpty()
+    }
+
+    suspend fun loadPlaybackSnapshot(): PlaybackSnapshot? =
+        pageCache.loadSnapshot(KEY_PLAYBACK_SNAPSHOT, PLAYBACK_SNAPSHOT_TTL_MS, PlaybackSnapshot.serializer())
+            ?.data
+
+    suspend fun savePlaybackSnapshot(snapshot: PlaybackSnapshot) {
+        if (snapshot.queue.isEmpty()) {
+            pageCache.clearKeys(KEY_PLAYBACK_SNAPSHOT)
+            return
+        }
+        pageCache.put(KEY_PLAYBACK_SNAPSHOT, snapshot, PlaybackSnapshot.serializer())
+    }
 
     suspend fun getSongComments(trackId: Long): Pair<List<SongComment>, Long> =
         api.getSongComments(trackId)
@@ -715,7 +755,11 @@ class MusicRepository(
     suspend fun downloadTrack(track: Track, quality: AudioQuality): Result<File> {
         val urlInfo = api.getTrackUrl(track.id, quality)
         val url = urlInfo.url ?: return Result.failure(IllegalStateException("暂无可下载音源（可能受 VIP 限制）"))
-        return downloadManager.downloadTrack(track, url, quality)
+        val result = downloadManager.downloadTrack(track, url, quality)
+        if (result.isSuccess) {
+            runCatching { getLyric(track.id) }
+        }
+        return result
     }
 
     suspend fun recordPlay(track: Track) {

@@ -2,6 +2,8 @@ package com.cloudpulse.music
 
 import android.content.Context
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import com.cloudpulse.music.data.MusicRepository
 import com.cloudpulse.music.data.api.NeteaseApiClient
 import com.cloudpulse.music.data.api.PersistentCookieJar
@@ -10,6 +12,7 @@ import com.cloudpulse.music.data.local.AudioCacheManager
 import com.cloudpulse.music.data.local.PageCacheStore
 import com.cloudpulse.music.data.local.TrackDownloadManager
 import com.cloudpulse.music.data.local.UserPreferences
+import com.cloudpulse.music.player.EqualizerAudioProcessor
 import com.cloudpulse.music.player.PlayerController
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
@@ -41,5 +44,7 @@ class AppContainer(context: Context) {
     val audioCacheManager = AudioCacheManager(appContext)
     val downloadManager = TrackDownloadManager(appContext, mediaHttpClient, database.musicDao(), audioCacheManager)
     val repository = MusicRepository(apiClient, cookieJar, database.musicDao(), downloadManager, pageCacheStore)
+    @OptIn(UnstableApi::class)
+    val equalizerProcessor = EqualizerAudioProcessor()
     val playerController = PlayerController(appContext, repository, preferences)
 }

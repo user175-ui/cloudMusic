@@ -40,14 +40,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -69,12 +73,15 @@ import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     backdrop: Backdrop,
     repository: MusicRepository,
+    isVisible: Boolean,
     autoFocus: Boolean,
     onAutoFocusConsumed: () -> Unit,
     currentTrackId: Long?,
@@ -87,6 +94,8 @@ fun SearchScreen(
     val colors = LocalCloudPulseColors.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val searchHistory by repository.observeSearchHistory().collectAsState(initial = emptyList())
 
     var query by remember { mutableStateOf("") }
@@ -94,9 +103,39 @@ fun SearchScreen(
     val initialHot = remember { repository.peekHotSearchList() }
     var hotList by remember { mutableStateOf(initialHot?.data.orEmpty()) }
     var songResults by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var songRedCounts by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
     var artistResults by remember { mutableStateOf<List<ArtistBrief>>(emptyList()) }
     var playlistResults by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+
+    // 搜索结果更新后异步拉取每首单曲的精确收藏数（限制并发防限流，切词自动取消）
+    LaunchedEffect(songResults) {
+        if (songResults.isEmpty()) {
+            songRedCounts = emptyMap()
+            return@LaunchedEffect
+        }
+        val initial = buildMap {
+            songResults.forEach { t ->
+                repository.peekSongRedCount(t.id)?.let { put(t.id, it) }
+            }
+        }
+        songRedCounts = initial
+        val missing = songResults.filter { !initial.containsKey(it.id) }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val semaphore = Semaphore(6)
+        coroutineScope {
+            missing.forEach { track ->
+                launch {
+                    val count = semaphore.withPermit {
+                        repository.getSongRedCount(track.id)
+                    }
+                    if (!count.isNullOrBlank()) {
+                        songRedCounts = songRedCounts + (track.id to count)
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         val mem = repository.peekHotSearchList()
@@ -113,9 +152,22 @@ fun SearchScreen(
         hotList = repository.getHotSearchList(forceRefresh = true)
     }
 
-    LaunchedEffect(autoFocus) {
-        if (autoFocus) {
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(isVisible) {
+        if (!isVisible) {
+            dismissKeyboard()
+        }
+    }
+
+    LaunchedEffect(autoFocus, isVisible) {
+        if (autoFocus && isVisible) {
+            withFrameNanos {}
             runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
             onAutoFocusConsumed()
         }
     }
@@ -129,6 +181,7 @@ fun SearchScreen(
             playlistResults = emptyList()
             return
         }
+        dismissKeyboard()
         scope.launch {
             searching = true
             coroutineScope {
@@ -203,6 +256,7 @@ fun SearchScreen(
                         keyboardActions = KeyboardActions(onSearch = { triggerSearch(query) }),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusProperties { canFocus = isVisible }
                             .focusRequester(focusRequester)
                     )
                 }
@@ -452,7 +506,10 @@ fun SearchScreen(
                             ArtistResultCard(
                                 artist = topArtist,
                                 badgeLabel = "歌手主页 ›",
-                                onClick = { onOpenArtist(topArtist) }
+                                onClick = {
+                                    dismissKeyboard()
+                                    onOpenArtist(topArtist)
+                                }
                             )
                         }
                     }
@@ -499,7 +556,11 @@ fun SearchScreen(
                                 track = track,
                                 isCurrent = track.id == currentTrackId,
                                 isDownloaded = downloadedIds.contains(track.id),
-                                onClick = { onPlayTracks(songResults, idx, "搜索 · $query") },
+                                redCountText = songRedCounts[track.id],
+                                onClick = {
+                                    dismissKeyboard()
+                                    onPlayTracks(songResults, idx, "搜索 · $query")
+                                },
                                 onMoreClick = { onTrackMoreClick(track) }
                             )
                         }
@@ -528,7 +589,10 @@ fun SearchScreen(
                             ArtistResultCard(
                                 artist = artist,
                                 badgeLabel = "›",
-                                onClick = { onOpenArtist(artist) }
+                                onClick = {
+                                    dismissKeyboard()
+                                    onOpenArtist(artist)
+                                }
                             )
                         }
                     }
@@ -558,7 +622,10 @@ fun SearchScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(colors.contentSurface)
-                                .clickable { onOpenPlaylist(pl) }
+                                .clickable {
+                                    dismissKeyboard()
+                                    onOpenPlaylist(pl)
+                                }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

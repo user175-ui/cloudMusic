@@ -116,4 +116,25 @@ class AudioCacheManager(context: Context) {
             runCatching { simpleCache.removeResource(key) }
         }
     }
+
+    suspend fun removeTrackCache(trackId: Long) = withContext(Dispatchers.IO) {
+        val prefix = trackKeyPrefix(trackId)
+        val keys = simpleCache.keys.filter { it.startsWith(prefix) }
+        keys.forEach { key ->
+            runCatching { simpleCache.removeResource(key) }
+        }
+    }
+
+    companion object {
+        private const val LIKED_KEY_PREFIX = "liked_"
+
+        fun likedCacheKey(trackId: Long, qualityName: String): String =
+            "${LIKED_KEY_PREFIX}${trackId}_${qualityName}"
+
+        fun isLikedCacheKey(key: String?): Boolean =
+            key != null && key.startsWith(LIKED_KEY_PREFIX)
+
+        private fun trackKeyPrefix(trackId: Long): String =
+            "${LIKED_KEY_PREFIX}${trackId}_"
+    }
 }

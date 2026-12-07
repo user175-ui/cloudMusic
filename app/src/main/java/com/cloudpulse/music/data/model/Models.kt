@@ -18,6 +18,7 @@ enum class AudioQuality(val apiLevel: String, val label: String, val desc: Strin
     }
 }
 
+@Serializable
 enum class PlayMode(val label: String) {
     LOOP("列表循环"),
     SHUFFLE("随机播放"),
@@ -121,10 +122,36 @@ data class PlayRecordItem(
 )
 
 @Immutable
+@Serializable
+data class LyricWord(
+    val startMs: Long,
+    val durationMs: Long,
+    val text: String
+) {
+    val endMs: Long get() = startMs + durationMs.coerceAtLeast(1L)
+}
+
+@Immutable
+@Serializable
 data class LyricLine(
     val timeMs: Long,
     val text: String,
-    val translation: String? = null
+    val translation: String? = null,
+    val durationMs: Long = 0L,
+    val words: List<LyricWord> = emptyList(),
+    val romaji: String? = null
+) {
+    val hasWordTimings: Boolean get() = words.isNotEmpty()
+}
+
+@Immutable
+@Serializable
+data class PlaybackSnapshot(
+    val queue: List<Track> = emptyList(),
+    val currentIndex: Int = -1,
+    val positionMs: Long = 0L,
+    val playMode: PlayMode = PlayMode.LOOP,
+    val sourceLabel: String = "cloudMusic"
 )
 
 @Immutable

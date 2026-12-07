@@ -41,7 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -74,11 +74,11 @@ enum class MainTab(val title: String, val icon: ImageVector) {
 }
 
 /**
- * 专辑封面流体渐变背景（预缓存径向光斑，仅在切歌换色过渡期重绘，静止时 0 帧率重绘，彻底释放 Backdrop 采样开销）。
+ * 专辑封面流体渐变背景（颜色状态读取下沉到 drawBehind 绘制阶段，切歌换色 0 顶层重组，静止时 0 帧率重绘）。
  */
 @Composable
 fun FluidMeshBackground(
-    fluidColors: FluidColors,
+    fluidColorsProvider: () -> FluidColors,
     scrimColor: Color,
     baseBackground: Color,
     blobAlpha: Float = 0.65f,
@@ -87,7 +87,8 @@ fun FluidMeshBackground(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .drawWithCache {
+            .drawBehind {
+                val fluidColors = fluidColorsProvider()
                 val w = size.width.coerceAtLeast(1f)
                 val h = size.height.coerceAtLeast(1f)
                 val c1 = Offset(w * 0.30f, h * 0.18f)
@@ -111,13 +112,11 @@ fun FluidMeshBackground(
                     center = c3,
                     radius = r3
                 )
-                onDrawBehind {
-                    drawRect(baseBackground)
-                    drawCircle(brush = b1, radius = r1, center = c1)
-                    drawCircle(brush = b2, radius = r2, center = c2)
-                    drawCircle(brush = b3, radius = r3, center = c3)
-                    drawRect(scrimColor)
-                }
+                drawRect(baseBackground)
+                drawCircle(brush = b1, radius = r1, center = c1)
+                drawCircle(brush = b2, radius = r2, center = c2)
+                drawCircle(brush = b3, radius = r3, center = c3)
+                drawRect(scrimColor)
             }
     )
 }
@@ -404,6 +403,7 @@ fun TrackRowItem(
     isCurrent: Boolean,
     isDownloaded: Boolean,
     subtitle: String? = null,
+    redCountText: String? = null,
     onClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
@@ -473,6 +473,29 @@ fun TrackRowItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        if (!redCountText.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Row(
+                modifier = Modifier.width(64.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.Start)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = "收藏数",
+                    tint = colors.accentRose.copy(alpha = 0.78f),
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = redCountText,
+                    color = colors.fgMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
         IconButton(onClick = onMoreClick, modifier = Modifier.size(36.dp)) {
             Icon(

@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * 100% 沿用 icon_preview_v2.html 的缺口嵌入式红心收藏图标：
@@ -435,12 +438,23 @@ fun SpinningVinylCover(
     isPlaying: Boolean,
     size: Dp = 258.dp,
     ringColor: Color = Color.White.copy(alpha = 0.12f),
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onSwipePrev: (() -> Unit)? = null,
+    onSwipeNext: (() -> Unit)? = null
 ) {
     val rotation = remember { Animatable(0f) }
+    val offsetX = remember { Animatable(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val swipeEnabled = onSwipePrev != null || onSwipeNext != null
+    val thresholdPx = with(density) { 68.dp.toPx() }
+    val exitPx = with(density) { 260.dp.toPx() }
+    val enterPx = with(density) { 180.dp.toPx() }
+    val maxDragPx = with(density) { 220.dp.toPx() }
 
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
+    LaunchedEffect(isPlaying, isDragging) {
+        if (isPlaying && !isDragging) {
             while (isActive) {
                 val start = rotation.value % 360f
                 rotation.snapTo(start)
@@ -456,22 +470,95 @@ fun SpinningVinylCover(
 
     Box(
         modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(ringColor)
-            .clickable(onClick = onClick)
-            .padding(6.dp),
+            .fillMaxWidth()
+            .then(
+                if (swipeEnabled) {
+                    Modifier.pointerInput(onSwipePrev, onSwipeNext) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { isDragging = true },
+                            onDragCancel = {
+                                isDragging = false
+                                scope.launch {
+                                    offsetX.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)
+                                    )
+                                }
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                val current = offsetX.value
+                                scope.launch {
+                                    when {
+                                        current <= -thresholdPx && onSwipeNext != null -> {
+                                            offsetX.animateTo(-exitPx, tween(150))
+                                            onSwipeNext()
+                                            offsetX.snapTo(enterPx)
+                                            offsetX.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.84f, stiffness = 380f)
+                                            )
+                                        }
+                                        current >= thresholdPx && onSwipePrev != null -> {
+                                            offsetX.animateTo(exitPx, tween(150))
+                                            onSwipePrev()
+                                            offsetX.snapTo(-enterPx)
+                                            offsetX.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.84f, stiffness = 380f)
+                                            )
+                                        }
+                                        else -> {
+                                            offsetX.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                scope.launch {
+                                    offsetX.snapTo((offsetX.value + dragAmount).coerceIn(-maxDragPx, maxDragPx))
+                                }
+                            }
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
-        AsyncImage(
-            model = sizedImageUrl(coverUrl, 720),
-            contentDescription = title,
-            contentScale = ContentScale.Crop,
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { rotationZ = rotation.value }
+                .size(size)
+                .graphicsLayer {
+                    val dx = offsetX.value
+                    val progress = (abs(dx) / exitPx).coerceIn(0f, 1f)
+                    translationX = dx
+                    alpha = (1f - progress * 0.6f).coerceIn(0.2f, 1f)
+                    val s = 1f - progress * 0.08f
+                    scaleX = s
+                    scaleY = s
+                }
                 .clip(CircleShape)
-                .background(Color(0xFF1F222C))
-        )
+                .background(ringColor)
+                .clickable(onClick = onClick)
+                .padding(6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = sizedImageUrl(coverUrl, 720),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { rotationZ = rotation.value }
+                    .clip(CircleShape)
+                    .background(Color(0xFF1F222C))
+            )
+        }
     }
 }

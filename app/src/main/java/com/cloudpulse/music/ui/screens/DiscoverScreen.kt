@@ -105,6 +105,7 @@ fun DiscoverScreen(
     backdrop: Backdrop,
     repository: MusicRepository,
     isLoggedIn: Boolean,
+    isVisible: Boolean = true,
     onQuickSearchClick: () -> Unit,
     onPlayTracks: (List<Track>, Int, String) -> Unit,
     onPlaySingleTrack: (Track, String) -> Unit,
@@ -209,6 +210,7 @@ fun DiscoverScreen(
         snapshot = snapshot,
         loading = loading,
         manualRefreshing = manualRefreshing,
+        isVisible = isVisible,
         onQuickSearchClick = onQuickSearchClick,
         onManualRefresh = {
             scope.launch {
@@ -229,6 +231,7 @@ internal fun DiscoverContent(
     snapshot: DiscoverSnapshot,
     loading: Boolean,
     manualRefreshing: Boolean,
+    isVisible: Boolean = true,
     onQuickSearchClick: () -> Unit,
     onManualRefresh: () -> Unit,
     onBannerClick: (DiscoverBanner) -> Unit,
@@ -322,6 +325,7 @@ internal fun DiscoverContent(
             item(key = "discover_banner_carousel") {
                 DiscoverBannerCarousel(
                     banners = snapshot.banners,
+                    isVisible = isVisible,
                     onBannerClick = onBannerClick,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
@@ -374,14 +378,15 @@ internal fun DiscoverContent(
 @Composable
 private fun DiscoverBannerCarousel(
     banners: List<DiscoverBanner>,
+    isVisible: Boolean = true,
     onBannerClick: (DiscoverBanner) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalCloudPulseColors.current
     val pagerState = rememberPagerState(pageCount = { banners.size })
 
-    LaunchedEffect(banners.size, pagerState.isScrollInProgress) {
-        if (banners.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+    LaunchedEffect(banners.size, pagerState.isScrollInProgress, isVisible) {
+        if (!isVisible || banners.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
         while (true) {
             delay(4800L)
             val next = (pagerState.currentPage + 1) % banners.size
@@ -704,7 +709,7 @@ private fun DiscoverScreenPreviewScaffold(themeMode: GlassThemeMode) {
                         .fillMaxSize()
                 ) {
                     FluidMeshBackground(
-                        fluidColors = FluidColors(),
+                        fluidColorsProvider = { FluidColors() },
                         scrimColor = colors.scrim,
                         baseBackground = colors.background,
                         blobAlpha = 0.65f
