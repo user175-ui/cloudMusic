@@ -208,8 +208,9 @@ fun FullPlayerScreen(
     onOpenTrackArtist: (Track) -> Unit = {},
     onCollectToPlaylist: (Track) -> Unit = {}
 ) {
+    val colors = LocalCloudPulseColors.current
     val playerBackdrop = rememberLayerBackdrop {
-        drawRect(Color(0xFF0A0C12))
+        drawRect(colors.background)
         drawContent()
     }
     Box(
@@ -229,9 +230,9 @@ fun FullPlayerScreen(
         ) {
             FluidMeshBackground(
                 fluidColorsProvider = fluidColorsProvider,
-                scrimColor = Color(0x6608090F),
-                baseBackground = Color(0xFF0A0C12),
-                blobAlpha = 0.85f
+                scrimColor = colors.scrim,
+                baseBackground = colors.background,
+                blobAlpha = 0.72f
             )
         }
 
@@ -282,7 +283,7 @@ private fun UnifiedNeteasePlayerView(
     onCollectToPlaylist: (Track) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
-    val isDarkSurface = !isHeartTabPage || colors.isDark
+    val isDarkSurface = colors.isDark
     val palette = if (isDarkSurface) {
         PlayerSurfacePalette(
             isDark = true,
