@@ -836,6 +836,12 @@ class PlayerController(
         _toastEvents.tryEmit(msg)
     }
 
+    fun updateCommentCount(trackId: Long, totalComments: Long) {
+        if (_uiState.value.currentTrack?.id != trackId) return
+        val formatted = formatCompactCount(totalComments)
+        _uiState.update { it.copy(commentCountLabel = formatted) }
+    }
+
     private fun flushScrobbleIfEligible(forceComplete: Boolean) {
         val trackId = activeScrobbleTrackId
         if (trackId <= 0L) return

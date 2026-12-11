@@ -154,7 +154,22 @@ data class PlaybackSnapshot(
     val sourceLabel: String = "cloudMusic"
 )
 
+@Serializable
+enum class CommentSortType(val apiSortType: Int, val label: String) {
+    HOT(2, "最热"),
+    LATEST(3, "最新")
+}
+
 @Immutable
+@Serializable
+data class RepliedCommentRef(
+    val commentId: Long = 0L,
+    val userName: String = "",
+    val content: String = ""
+)
+
+@Immutable
+@Serializable
 data class SongComment(
     val commentId: Long,
     val userName: String,
@@ -162,7 +177,32 @@ data class SongComment(
     val content: String,
     val likedCount: Long,
     val timeStr: String,
-    val isHot: Boolean = false
+    val timeMs: Long = 0L,
+    val isHot: Boolean = false,
+    val liked: Boolean = false,
+    val ipLocation: String = "",
+    val replyCount: Int = 0,
+    val repliedTo: RepliedCommentRef? = null
+)
+
+@Immutable
+@Serializable
+data class CommentPage(
+    val comments: List<SongComment> = emptyList(),
+    val totalCount: Long = 0L,
+    val hasMore: Boolean = false,
+    val cursor: String = "0",
+    val nextPageNo: Int = 2
+)
+
+@Immutable
+@Serializable
+data class FloorCommentPage(
+    val ownerComment: SongComment? = null,
+    val comments: List<SongComment> = emptyList(),
+    val totalCount: Long = 0L,
+    val hasMore: Boolean = false,
+    val cursorTime: Long = -1L
 )
 
 @Immutable

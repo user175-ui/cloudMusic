@@ -6,12 +6,16 @@ import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.ArtistDetail
 import com.cloudpulse.music.data.model.AudioQuality
 import com.cloudpulse.music.data.model.BannerTargetType
+import com.cloudpulse.music.data.model.CommentPage
+import com.cloudpulse.music.data.model.CommentSortType
 import com.cloudpulse.music.data.model.DiscoverBanner
+import com.cloudpulse.music.data.model.FloorCommentPage
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.LyricLine
 import com.cloudpulse.music.data.model.PlayRecordItem
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.QrPollResult
+import com.cloudpulse.music.data.model.RepliedCommentRef
 import com.cloudpulse.music.data.model.SongComment
 import com.cloudpulse.music.data.model.ToplistSummary
 import com.cloudpulse.music.data.model.Track
@@ -751,20 +755,276 @@ class NeteaseApiClient(
     }
 
     suspend fun getSongComments(songId: Long, limit: Int = 25): Pair<List<SongComment>, Long> {
-        val obj = postWeApi(
-            "/weapi/v1/resource/comments/R_SO_4_$songId",
-            buildJsonObject {
-                put("rid", "R_SO_4_$songId")
-                put("limit", limit)
-                put("offset", 0)
-                put("beforeTime", 0)
-            }
-        ) ?: return emptyList<SongComment>() to 0L
+        val page = getSongCommentsPage(
+            songId = songId,
+            sortType = CommentSortType.HOT,
+            pageNo = 1,
+            pageSize = limit,
+            cursor = "0"
+        )
+        return page.comments to page.totalCount
+    }
 
-        val total = obj.long("total")
-        val hot = (obj["hotComments"] as? JsonArray)?.mapNotNull { parseComment(it, true) }.orEmpty()
-        val latest = (obj["comments"] as? JsonArray)?.mapNotNull { parseComment(it, false) }.orEmpty()
-        return (hot + latest) to total
+    /**
+     * 分页获取歌曲评论（支持「最热 / 最新」排序与游标无限翻页）。
+     * 优先走网易云新版评论分页接口，异常时自动降级到旧版 v1 分页接口。
+     */
+    suspend fun getSongCommentsPage(
+        songId: Long,
+        sortType: CommentSortType,
+        pageNo: Int = 1,
+        pageSize: Int = 20,
+        cursor: String = "0"
+    ): CommentPage {
+        val safePageNo = pageNo.coerceAtLeast(1)
+        val safePageSize = pageSize.coerceIn(1, 50)
+        val threadId = "R_SO_4_$songId"
+        val effectiveCursor = if (safePageNo == 1) "0" else cursor.ifBlank { "0" }
+
+        val payload = buildJsonObject {
+            put("type", 0)
+            put("id", songId)
+            put("threadId", threadId)
+            put("sortType", sortType.apiSortType)
+            put("pageNo", safePageNo)
+            put("pageSize", safePageSize)
+            put("cursor", effectiveCursor)
+            put("showInner", true)
+        }
+
+        val eResp = postEApi("/api/v2/resource/comments", payload)
+        val newResp = if (eResp != null && eResp.int("code") == 200 && eResp["data"] is JsonObject) {
+            eResp
+        } else {
+            postWeApi("/weapi/comment/new", payload)
+        }
+
+        val dataObj = newResp?.takeIf { it.int("code") == 200 }?.get("data") as? JsonObject
+        if (dataObj != null) {
+            val markHot = sortType == CommentSortType.HOT && safePageNo == 1
+            val list = (dataObj["comments"] as? JsonArray)
+                ?.mapIndexedNotNull { idx, el ->
+                    parseComment(el, isHot = markHot && idx < 10)
+                }
+                .orEmpty()
+            val total = dataObj.long("totalCount")
+            val hasMore = dataObj.bool("hasMore") && list.isNotEmpty()
+            val nextCursor = dataObj.str("cursor")
+                ?.takeIf { it.isNotBlank() && it != "0" }
+                ?: list.lastOrNull()?.timeMs?.takeIf { it > 0L }?.toString()
+                ?: effectiveCursor
+            return CommentPage(
+                comments = list,
+                totalCount = total,
+                hasMore = hasMore,
+                cursor = nextCursor,
+                nextPageNo = safePageNo + 1
+            )
+        }
+
+        // 降级兜底：旧版 v1 分页接口
+        return getSongCommentsPageLegacy(
+            songId = songId,
+            sortType = sortType,
+            pageNo = safePageNo,
+            pageSize = safePageSize,
+            beforeTime = effectiveCursor.toLongOrNull() ?: 0L
+        )
+    }
+
+    private suspend fun getSongCommentsPageLegacy(
+        songId: Long,
+        sortType: CommentSortType,
+        pageNo: Int,
+        pageSize: Int,
+        beforeTime: Long
+    ): CommentPage {
+        val threadId = "R_SO_4_$songId"
+        val offset = (pageNo - 1) * pageSize
+        return if (sortType == CommentSortType.HOT) {
+            val obj = postWeApi(
+                "/weapi/v1/resource/hotcomments/$threadId",
+                buildJsonObject {
+                    put("rid", threadId)
+                    put("limit", pageSize)
+                    put("offset", offset)
+                    put("beforeTime", beforeTime)
+                }
+            ) ?: return CommentPage()
+            val list = (obj["hotComments"] as? JsonArray)
+                ?.mapIndexedNotNull { idx, el -> parseComment(el, isHot = pageNo == 1 && idx < 10) }
+                .orEmpty()
+            val total = obj.long("total")
+            val hasMore = (obj.bool("hasMore") || obj.bool("more")) && list.isNotEmpty()
+            val nextCursor = list.lastOrNull()?.timeMs?.takeIf { it > 0L }?.toString() ?: "0"
+            CommentPage(
+                comments = list,
+                totalCount = total,
+                hasMore = hasMore,
+                cursor = nextCursor,
+                nextPageNo = pageNo + 1
+            )
+        } else {
+            val obj = postWeApi(
+                "/weapi/v1/resource/comments/$threadId",
+                buildJsonObject {
+                    put("rid", threadId)
+                    put("limit", pageSize)
+                    put("offset", offset)
+                    put("beforeTime", beforeTime)
+                }
+            ) ?: return CommentPage()
+            val list = (obj["comments"] as? JsonArray)
+                ?.mapNotNull { parseComment(it, isHot = false) }
+                .orEmpty()
+            val total = obj.long("total")
+            val hasMore = obj.bool("more") && list.isNotEmpty()
+            val nextCursor = list.lastOrNull()?.timeMs?.takeIf { it > 0L }?.toString() ?: "0"
+            CommentPage(
+                comments = list,
+                totalCount = total,
+                hasMore = hasMore,
+                cursor = nextCursor,
+                nextPageNo = pageNo + 1
+            )
+        }
+    }
+
+    /**
+     * 分页获取某条评论下的楼中楼回复。
+     */
+    suspend fun getFloorCommentsPage(
+        songId: Long,
+        parentCommentId: Long,
+        limit: Int = 20,
+        cursorTime: Long = -1L
+    ): FloorCommentPage {
+        val payload = buildJsonObject {
+            put("parentCommentId", parentCommentId)
+            put("type", 0)
+            put("id", songId)
+            put("limit", limit.coerceIn(1, 50))
+            put("time", cursorTime)
+        }
+        val eResp = postEApi("/api/comment/floor/get", payload)
+        val obj = if (eResp != null && eResp.int("code") == 200 && eResp["data"] is JsonObject) {
+            eResp
+        } else {
+            postWeApi("/weapi/comment/floor/get", payload)
+        } ?: return FloorCommentPage()
+
+        if (obj.int("code") != 200) return FloorCommentPage()
+        val dataObj = obj["data"] as? JsonObject ?: return FloorCommentPage()
+        val owner = dataObj["ownerComment"]?.let { parseComment(it, isHot = false) }
+        val list = (dataObj["comments"] as? JsonArray)
+            ?.mapNotNull { parseComment(it, isHot = false) }
+            .orEmpty()
+        val total = dataObj.long("totalCount")
+        val hasMore = dataObj.bool("hasMore") && list.isNotEmpty()
+        val nextTime = dataObj.long("time").takeIf { it > 0L }
+            ?: list.lastOrNull()?.timeMs?.takeIf { it > 0L }
+            ?: cursorTime
+        return FloorCommentPage(
+            ownerComment = owner,
+            comments = list,
+            totalCount = total,
+            hasMore = hasMore,
+            cursorTime = nextTime
+        )
+    }
+
+    /**
+     * 点赞或取消点赞某条歌曲评论。
+     */
+    suspend fun likeSongComment(songId: Long, commentId: Long, like: Boolean): Result<Unit> {
+        val action = if (like) "like" else "unlike"
+        val payload = buildJsonObject {
+            put("threadId", "R_SO_4_$songId")
+            put("commentId", commentId)
+        }
+        val weResp = postWeApi("/weapi/v1/comment/$action", payload)
+        val obj = if (weResp != null && weResp.int("code") == 200) {
+            weResp
+        } else {
+            postEApi("/api/v1/comment/$action", payload) ?: weResp
+        } ?: return Result.failure(IllegalStateException("网络异常，请稍后重试"))
+
+        val code = obj.int("code", -1)
+        if (code != 200) {
+            val msg = obj.str("message") ?: obj.str("msg") ?: "操作失败（错误码 $code）"
+            return Result.failure(IllegalStateException(msg))
+        }
+        return Result.success(Unit)
+    }
+
+    /**
+     * 发表歌曲主评论。
+     */
+    suspend fun postSongComment(songId: Long, content: String): Result<SongComment> {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("评论内容不能为空"))
+        val payload = buildJsonObject {
+            put("threadId", "R_SO_4_$songId")
+            put("content", trimmed)
+        }
+        val weResp = postWeApi("/weapi/resource/comments/add", payload)
+        val obj = if (weResp != null && weResp.int("code") == 200) {
+            weResp
+        } else {
+            postEApi("/api/resource/comments/add", payload) ?: weResp
+        } ?: return Result.failure(IllegalStateException("网络异常，请稍后重试"))
+
+        return parsePostedCommentResponse(obj, trimmed)
+    }
+
+    /**
+     * 回复某条歌曲评论（楼中楼回复）。
+     */
+    suspend fun replySongComment(
+        songId: Long,
+        targetCommentId: Long,
+        content: String
+    ): Result<SongComment> {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("回复内容不能为空"))
+        val payload = buildJsonObject {
+            put("threadId", "R_SO_4_$songId")
+            put("commentId", targetCommentId)
+            put("content", trimmed)
+        }
+        val weResp = postWeApi("/weapi/resource/comments/reply", payload)
+        val obj = if (weResp != null && weResp.int("code") == 200) {
+            weResp
+        } else {
+            postEApi("/api/resource/comments/reply", payload) ?: weResp
+        } ?: return Result.failure(IllegalStateException("网络异常，请稍后重试"))
+
+        return parsePostedCommentResponse(obj, trimmed)
+    }
+
+    private fun parsePostedCommentResponse(obj: JsonObject, fallbackContent: String): Result<SongComment> {
+        val code = obj.int("code", -1)
+        if (code != 200) {
+            val msg = obj.str("message") ?: obj.str("msg") ?: "发送失败（错误码 $code）"
+            return Result.failure(IllegalStateException(msg))
+        }
+        val commentEl = obj["comment"]
+        val parsed = commentEl?.let { parseComment(it, isHot = false) }
+        val nowMs = System.currentTimeMillis()
+        val result = parsed?.copy(
+            content = parsed.content.ifBlank { fallbackContent },
+            timeStr = parsed.timeStr.ifBlank { "刚刚" },
+            timeMs = parsed.timeMs.takeIf { it > 0L } ?: nowMs
+        ) ?: SongComment(
+            commentId = nowMs,
+            userName = "我",
+            avatarUrl = "",
+            content = fallbackContent,
+            likedCount = 0L,
+            timeStr = "刚刚",
+            timeMs = nowMs
+        )
+        return Result.success(result)
     }
 
     // ==================== 搜索与网易云热搜榜 ====================
@@ -1117,15 +1377,35 @@ class NeteaseApiClient(
 
     private fun parseComment(el: JsonElement, isHot: Boolean): SongComment? {
         val obj = el as? JsonObject ?: return null
+        val commentId = obj.long("commentId")
+        if (commentId <= 0L) return null
         val user = obj["user"] as? JsonObject
+        val ipObj = obj["ipLocation"] as? JsonObject
+        val floorObj = obj["showFloorComment"] as? JsonObject
+        val beRepliedArr = obj["beReplied"] as? JsonArray
+        val repliedTo = beRepliedArr?.firstOrNull()?.let { refEl ->
+            val refObj = refEl as? JsonObject ?: return@let null
+            val refContent = refObj.str("content")?.takeIf { it.isNotBlank() } ?: return@let null
+            val refUser = refObj["user"] as? JsonObject
+            RepliedCommentRef(
+                commentId = refObj.long("beRepliedCommentId"),
+                userName = refUser?.str("nickname").orEmpty(),
+                content = refContent
+            )
+        }
         return SongComment(
-            commentId = obj.long("commentId"),
+            commentId = commentId,
             userName = user?.str("nickname") ?: "网易云用户",
             avatarUrl = normalizeImageUrl(user?.str("avatarUrl")),
             content = obj.str("content").orEmpty(),
             likedCount = obj.long("likedCount"),
             timeStr = obj.str("timeStr").orEmpty(),
-            isHot = isHot
+            timeMs = obj.long("time"),
+            isHot = isHot,
+            liked = obj.bool("liked"),
+            ipLocation = ipObj?.str("location").orEmpty(),
+            replyCount = floorObj?.int("replyCount") ?: 0,
+            repliedTo = repliedTo
         )
     }
 

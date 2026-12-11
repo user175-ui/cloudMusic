@@ -106,6 +106,29 @@ class PageCacheStore(context: Context) {
         }
     }
 
+    /**
+     * 按前缀限制磁盘快照文件数量上限，按最后修改时间淘汰最老的文件。
+     */
+    suspend fun trimPrefixToLimit(prefix: String, maxFiles: Int) {
+        if (maxFiles <= 0) return
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val safePrefix = safeFileName(prefix)
+                val files = cacheDir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith(safePrefix) && it.name.endsWith(".json") }
+                    .orEmpty()
+                if (files.size <= maxFiles) return@runCatching
+                files.sortedBy { it.lastModified() }
+                    .take(files.size - maxFiles)
+                    .forEach { file ->
+                        val key = file.name.removeSuffix(".json")
+                        memory.remove(key)
+                        runCatching { file.delete() }
+                    }
+            }
+        }
+    }
+
     private fun fileFor(key: String): File = File(cacheDir, "${safeFileName(key)}.json")
 
     private fun safeFileName(key: String): String =

@@ -13,9 +13,12 @@ import com.cloudpulse.music.data.model.AlbumSummary
 import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.ArtistDetail
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.CommentPage
+import com.cloudpulse.music.data.model.CommentSortType
 import com.cloudpulse.music.data.model.DiscoverCard
 import com.cloudpulse.music.data.model.DiscoverCardKind
 import com.cloudpulse.music.data.model.DiscoverSnapshot
+import com.cloudpulse.music.data.model.FloorCommentPage
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.LyricLine
 import com.cloudpulse.music.data.model.PlayMode
@@ -23,6 +26,7 @@ import com.cloudpulse.music.data.model.PlayRecordItem
 import com.cloudpulse.music.data.model.PlaybackSnapshot
 import com.cloudpulse.music.data.model.Playlist
 import com.cloudpulse.music.data.model.QrPollResult
+import com.cloudpulse.music.data.model.RepliedCommentRef
 import com.cloudpulse.music.data.model.SongComment
 import com.cloudpulse.music.data.model.ToplistSummary
 import com.cloudpulse.music.data.model.Track
@@ -54,10 +58,33 @@ class MusicRepository(
         private const val PLAY_RECORD_TTL_MS = 10L * 60L * 1000L
         private const val LYRIC_TTL_MS = 30L * 24L * 60L * 60L * 1000L
         private const val PLAYBACK_SNAPSHOT_TTL_MS = 365L * 24L * 60L * 60L * 1000L
+        private const val COMMENT_HOT_TTL_MS = 10L * 60L * 1000L
+        private const val COMMENT_LATEST_TTL_MS = 2L * 60L * 1000L
+        private const val COMMENT_FLOOR_TTL_MS = 3L * 60L * 1000L
+        private const val COMMENT_CACHE_PREFIX = "comments_"
+        private const val COMMENT_DISK_MAX_FILES = 30
+        private const val COMMENT_DISK_FIRST_PAGE_LIMIT = 40
+        private const val COMMENT_L1_MAX_ENTRIES = 20
+        private const val FLOOR_L1_MAX_ENTRIES = 15
         private const val KEY_DISCOVER_USER = "discover_v2_user"
         private const val KEY_DISCOVER_GUEST = "discover_v2_guest"
         private const val KEY_HOT_SEARCH = "hot_search"
         private const val KEY_PLAYBACK_SNAPSHOT = "playback_snapshot"
+    }
+
+    private data class CommentCacheKey(val trackId: Long, val sortType: CommentSortType)
+    private data class CachedCommentPage(val page: CommentPage, val savedAtMs: Long)
+    private data class FloorCacheKey(val trackId: Long, val parentCommentId: Long)
+    private data class CachedFloorPage(val page: FloorCommentPage, val savedAtMs: Long)
+
+    private val commentCacheLock = Any()
+    private val commentMemoryCache = object : LinkedHashMap<CommentCacheKey, CachedCommentPage>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CommentCacheKey, CachedCommentPage>?): Boolean =
+            size > COMMENT_L1_MAX_ENTRIES
+    }
+    private val floorMemoryCache = object : LinkedHashMap<FloorCacheKey, CachedFloorPage>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FloorCacheKey, CachedFloorPage>?): Boolean =
+            size > FLOOR_L1_MAX_ENTRIES
     }
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
     val userProfile: StateFlow<UserProfile?> = _userProfile.asStateFlow()
@@ -102,15 +129,20 @@ class MusicRepository(
     fun observeSearchHistory(): Flow<List<String>> = searchHistoryFlow
 
     suspend fun refreshAccountState(): UserProfile? {
+        val prevUid = _userProfile.value?.userId
         if (!cookieJar.hasMusicU()) {
             _userProfile.value = null
             _likedTrackIds.value = emptySet()
             _userPlaylists.value = emptyList()
             _subscribedArtistIds.value = emptySet()
+            if (prevUid != null) clearCommentCaches()
             return null
         }
         val profile = api.getAccountProfile()
         _userProfile.value = profile
+        if (prevUid != profile?.userId) {
+            clearCommentCaches()
+        }
         if (profile != null) {
             _likedTrackIds.value = api.getLikeList(profile.userId)
             _userPlaylists.value = api.getUserPlaylists(profile.userId)
@@ -144,6 +176,7 @@ class MusicRepository(
         _subscribedArtistIds.value = emptySet()
         pageCache.clearKeys(KEY_DISCOVER_USER)
         pageCache.clearPrefix("play_record_")
+        clearCommentCaches()
     }
 
     fun getLikedPlaylistId(): Long? =
@@ -749,8 +782,358 @@ class MusicRepository(
         pageCache.put(KEY_PLAYBACK_SNAPSHOT, snapshot, PlaybackSnapshot.serializer())
     }
 
-    suspend fun getSongComments(trackId: Long): Pair<List<SongComment>, Long> =
-        api.getSongComments(trackId)
+    /**
+     * 兼容调用方（如切歌预取评论数）：默认预热「最热」第 1 页并自动写入 L1/L2 缓存。
+     */
+    suspend fun getSongComments(trackId: Long): Pair<List<SongComment>, Long> {
+        val page = loadCommentsFirstPage(trackId, CommentSortType.HOT, forceRefresh = false)
+        return page.comments to page.totalCount
+    }
+
+    private fun commentTtlMs(sortType: CommentSortType): Long = when (sortType) {
+        CommentSortType.HOT -> COMMENT_HOT_TTL_MS
+        CommentSortType.LATEST -> COMMENT_LATEST_TTL_MS
+    }
+
+    private fun commentDiskKey(trackId: Long, sortType: CommentSortType): String =
+        "${COMMENT_CACHE_PREFIX}${trackId}_${sortType.name.lowercase()}"
+
+    fun clearCommentCaches() {
+        synchronized(commentCacheLock) {
+            commentMemoryCache.clear()
+            floorMemoryCache.clear()
+        }
+        pageCache.clearPrefix(COMMENT_CACHE_PREFIX)
+    }
+
+    /** 同步读取 L1 内存中的评论分页进度（含是否新鲜），打开弹窗或切换 Tab 时首帧零闪烁。 */
+    fun peekCachedComments(trackId: Long, sortType: CommentSortType): Pair<CommentPage, Boolean>? {
+        val key = CommentCacheKey(trackId, sortType)
+        val entry = synchronized(commentCacheLock) { commentMemoryCache[key] } ?: return null
+        val isFresh = (System.currentTimeMillis() - entry.savedAtMs) < commentTtlMs(sortType)
+        return entry.page to isFresh
+    }
+
+    /** 优先 L1、其次 L2 磁盘首屏快照读取评论（SWR 立即渲染用）。 */
+    suspend fun loadCachedCommentsSnapshot(
+        trackId: Long,
+        sortType: CommentSortType
+    ): Pair<CommentPage, Boolean>? {
+        peekCachedComments(trackId, sortType)?.let { return it }
+        val ttl = commentTtlMs(sortType)
+        val disk = pageCache.loadSnapshot(
+            key = commentDiskKey(trackId, sortType),
+            ttlMs = ttl,
+            serializer = CommentPage.serializer()
+        ) ?: return null
+        val savedAt = if (disk.isFresh) System.currentTimeMillis() else 0L
+        synchronized(commentCacheLock) {
+            commentMemoryCache[CommentCacheKey(trackId, sortType)] = CachedCommentPage(disk.data, savedAt)
+        }
+        return disk.data to disk.isFresh
+    }
+
+    /** 加载指定排序的第 1 页评论（命中新鲜缓存免请求；刷新成功自动写入 L1 + L2）。 */
+    suspend fun loadCommentsFirstPage(
+        trackId: Long,
+        sortType: CommentSortType,
+        forceRefresh: Boolean = false
+    ): CommentPage {
+        if (!forceRefresh) {
+            val cached = loadCachedCommentsSnapshot(trackId, sortType)
+            if (cached != null && cached.second && (cached.first.comments.isNotEmpty() || cached.first.totalCount == 0L)) {
+                return cached.first
+            }
+        }
+        val fresh = api.getSongCommentsPage(
+            songId = trackId,
+            sortType = sortType,
+            pageNo = 1,
+            pageSize = 20,
+            cursor = "0"
+        )
+        if (fresh.comments.isNotEmpty() || fresh.totalCount > 0L) {
+            putCommentPageCache(trackId, sortType, fresh, persistDisk = true)
+            return fresh
+        }
+        return peekCachedComments(trackId, sortType)?.first ?: fresh
+    }
+
+    /** 无限滚动加载下一页评论并按 commentId 去重合并回 L1 缓存。 */
+    suspend fun loadMoreComments(trackId: Long, sortType: CommentSortType): CommentPage {
+        val current = peekCachedComments(trackId, sortType)?.first
+            ?: return loadCommentsFirstPage(trackId, sortType, forceRefresh = false)
+        if (!current.hasMore) return current
+
+        val next = api.getSongCommentsPage(
+            songId = trackId,
+            sortType = sortType,
+            pageNo = current.nextPageNo,
+            pageSize = 20,
+            cursor = current.cursor
+        )
+        val existingIds = current.comments.mapTo(HashSet(current.comments.size)) { it.commentId }
+        val appended = next.comments.filter { it.commentId !in existingIds }
+        val merged = CommentPage(
+            comments = current.comments + appended,
+            totalCount = maxOf(current.totalCount, next.totalCount),
+            hasMore = next.hasMore && appended.isNotEmpty(),
+            cursor = next.cursor.ifBlank { current.cursor },
+            nextPageNo = next.nextPageNo
+        )
+        putCommentPageCache(trackId, sortType, merged, persistDisk = false)
+        return merged
+    }
+
+    private suspend fun putCommentPageCache(
+        trackId: Long,
+        sortType: CommentSortType,
+        page: CommentPage,
+        persistDisk: Boolean
+    ) {
+        val now = System.currentTimeMillis()
+        synchronized(commentCacheLock) {
+            commentMemoryCache[CommentCacheKey(trackId, sortType)] = CachedCommentPage(page, now)
+        }
+        if (persistDisk) {
+            val diskPayload = page.copy(comments = page.comments.take(COMMENT_DISK_FIRST_PAGE_LIMIT))
+            pageCache.put(commentDiskKey(trackId, sortType), diskPayload, CommentPage.serializer())
+            pageCache.trimPrefixToLimit(COMMENT_CACHE_PREFIX, COMMENT_DISK_MAX_FILES)
+        }
+    }
+
+    /** 同步读取 L1 楼中楼缓存。 */
+    fun peekCachedFloorComments(trackId: Long, parentCommentId: Long): Pair<FloorCommentPage, Boolean>? {
+        val entry = synchronized(commentCacheLock) {
+            floorMemoryCache[FloorCacheKey(trackId, parentCommentId)]
+        } ?: return null
+        val isFresh = (System.currentTimeMillis() - entry.savedAtMs) < COMMENT_FLOOR_TTL_MS
+        return entry.page to isFresh
+    }
+
+    /** 加载某条主评论的楼中楼第 1 页。 */
+    suspend fun loadFloorCommentsFirstPage(
+        trackId: Long,
+        parentCommentId: Long,
+        forceRefresh: Boolean = false
+    ): FloorCommentPage {
+        if (!forceRefresh) {
+            val cached = peekCachedFloorComments(trackId, parentCommentId)
+            if (cached != null && cached.second) return cached.first
+        }
+        val fresh = api.getFloorCommentsPage(
+            songId = trackId,
+            parentCommentId = parentCommentId,
+            limit = 20,
+            cursorTime = -1L
+        )
+        if (fresh.comments.isNotEmpty() || fresh.ownerComment != null || fresh.totalCount == 0L) {
+            synchronized(commentCacheLock) {
+                floorMemoryCache[FloorCacheKey(trackId, parentCommentId)] =
+                    CachedFloorPage(fresh, System.currentTimeMillis())
+            }
+            return fresh
+        }
+        return peekCachedFloorComments(trackId, parentCommentId)?.first ?: fresh
+    }
+
+    /** 楼中楼触底加载更多回复并去重合并。 */
+    suspend fun loadMoreFloorComments(trackId: Long, parentCommentId: Long): FloorCommentPage {
+        val current = peekCachedFloorComments(trackId, parentCommentId)?.first
+            ?: return loadFloorCommentsFirstPage(trackId, parentCommentId, forceRefresh = false)
+        if (!current.hasMore) return current
+
+        val next = api.getFloorCommentsPage(
+            songId = trackId,
+            parentCommentId = parentCommentId,
+            limit = 20,
+            cursorTime = current.cursorTime
+        )
+        val existingIds = current.comments.mapTo(HashSet(current.comments.size)) { it.commentId }
+        val appended = next.comments.filter { it.commentId !in existingIds }
+        val merged = FloorCommentPage(
+            ownerComment = current.ownerComment ?: next.ownerComment,
+            comments = current.comments + appended,
+            totalCount = maxOf(current.totalCount, next.totalCount),
+            hasMore = next.hasMore && appended.isNotEmpty(),
+            cursorTime = next.cursorTime
+        )
+        synchronized(commentCacheLock) {
+            floorMemoryCache[FloorCacheKey(trackId, parentCommentId)] =
+                CachedFloorPage(merged, System.currentTimeMillis())
+        }
+        return merged
+    }
+
+    /** 点赞或取消点赞歌曲评论，成功后同步更新 L1/L2 所有相关缓存。 */
+    suspend fun likeSongComment(trackId: Long, commentId: Long, like: Boolean): Result<Unit> {
+        if (!isLoggedIn()) {
+            return Result.failure(IllegalStateException("请先登录网易云账号后再点赞"))
+        }
+        val res = api.likeSongComment(trackId, commentId, like)
+        if (res.isSuccess) {
+            syncCommentLikeInCaches(trackId, commentId, like)
+        }
+        return res
+    }
+
+    private suspend fun syncCommentLikeInCaches(trackId: Long, commentId: Long, like: Boolean) {
+        fun updateItem(c: SongComment): SongComment {
+            if (c.commentId != commentId || c.liked == like) return c
+            val nextCount = (c.likedCount + if (like) 1L else -1L).coerceAtLeast(0L)
+            return c.copy(liked = like, likedCount = nextCount)
+        }
+
+        val updatedMainPages = mutableListOf<Pair<CommentSortType, CommentPage>>()
+        synchronized(commentCacheLock) {
+            CommentSortType.entries.forEach { sort ->
+                val key = CommentCacheKey(trackId, sort)
+                val entry = commentMemoryCache[key] ?: return@forEach
+                var changed = false
+                val newList = entry.page.comments.map { item ->
+                    val updated = updateItem(item)
+                    if (updated !== item) changed = true
+                    updated
+                }
+                if (changed) {
+                    val newPage = entry.page.copy(comments = newList)
+                    commentMemoryCache[key] = entry.copy(page = newPage)
+                    updatedMainPages += sort to newPage
+                }
+            }
+            floorMemoryCache.entries.forEach { (key, entry) ->
+                if (key.trackId != trackId) return@forEach
+                val newOwner = entry.page.ownerComment?.let(::updateItem)
+                val newComments = entry.page.comments.map(::updateItem)
+                if (newOwner != entry.page.ownerComment || newComments != entry.page.comments) {
+                    floorMemoryCache[key] = entry.copy(
+                        page = entry.page.copy(ownerComment = newOwner, comments = newComments)
+                    )
+                }
+            }
+        }
+        updatedMainPages.forEach { (sort, page) ->
+            val diskPayload = page.copy(comments = page.comments.take(COMMENT_DISK_FIRST_PAGE_LIMIT))
+            pageCache.put(commentDiskKey(trackId, sort), diskPayload, CommentPage.serializer())
+        }
+    }
+
+    /** 发表歌曲主评论，成功后置顶写入 LATEST 缓存并递增评论总数。 */
+    suspend fun postSongComment(trackId: Long, content: String): Result<SongComment> {
+        if (!isLoggedIn()) {
+            return Result.failure(IllegalStateException("请先登录网易云账号后再发表评论"))
+        }
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("评论内容不能为空"))
+        }
+        if (trimmed.length > 140) {
+            return Result.failure(IllegalArgumentException("评论不能超过 140 字"))
+        }
+        val res = api.postSongComment(trackId, trimmed)
+        val rawComment = res.getOrNull() ?: return res
+        val profile = _userProfile.value
+        val enriched = rawComment.copy(
+            userName = if (rawComment.userName == "我" || rawComment.userName == "网易云用户") {
+                profile?.nickname?.takeIf { it.isNotBlank() } ?: rawComment.userName
+            } else rawComment.userName,
+            avatarUrl = rawComment.avatarUrl.ifBlank { profile?.avatarUrl.orEmpty() }
+        )
+        val diskUpdates = mutableListOf<Pair<CommentSortType, CommentPage>>()
+        synchronized(commentCacheLock) {
+            val latestKey = CommentCacheKey(trackId, CommentSortType.LATEST)
+            val latestEntry = commentMemoryCache[latestKey]
+            if (latestEntry != null) {
+                val filtered = latestEntry.page.comments.filterNot { it.commentId == enriched.commentId }
+                val newPage = latestEntry.page.copy(
+                    comments = listOf(enriched) + filtered,
+                    totalCount = latestEntry.page.totalCount + 1L
+                )
+                commentMemoryCache[latestKey] = CachedCommentPage(newPage, System.currentTimeMillis())
+                diskUpdates += CommentSortType.LATEST to newPage
+            }
+            val hotKey = CommentCacheKey(trackId, CommentSortType.HOT)
+            val hotEntry = commentMemoryCache[hotKey]
+            if (hotEntry != null) {
+                val newHot = hotEntry.page.copy(totalCount = hotEntry.page.totalCount + 1L)
+                commentMemoryCache[hotKey] = hotEntry.copy(page = newHot)
+                diskUpdates += CommentSortType.HOT to newHot
+            }
+        }
+        diskUpdates.forEach { (sort, page) ->
+            val diskPayload = page.copy(comments = page.comments.take(COMMENT_DISK_FIRST_PAGE_LIMIT))
+            pageCache.put(commentDiskKey(trackId, sort), diskPayload, CommentPage.serializer())
+        }
+        return Result.success(enriched)
+    }
+
+    /** 回复某条评论（楼中楼），成功后置顶写入楼中楼缓存并同步递增主评论回复数与总评论数。 */
+    suspend fun replySongComment(
+        trackId: Long,
+        parentCommentId: Long,
+        targetComment: SongComment,
+        content: String
+    ): Result<SongComment> {
+        if (!isLoggedIn()) {
+            return Result.failure(IllegalStateException("请先登录网易云账号后再回复"))
+        }
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("回复内容不能为空"))
+        }
+        if (trimmed.length > 140) {
+            return Result.failure(IllegalArgumentException("回复不能超过 140 字"))
+        }
+        val res = api.replySongComment(trackId, targetComment.commentId, trimmed)
+        val rawReply = res.getOrNull() ?: return res
+        val profile = _userProfile.value
+        val fallbackRef = if (targetComment.commentId != parentCommentId) {
+            RepliedCommentRef(
+                commentId = targetComment.commentId,
+                userName = targetComment.userName,
+                content = targetComment.content
+            )
+        } else null
+        val enriched = rawReply.copy(
+            userName = if (rawReply.userName == "我" || rawReply.userName == "网易云用户") {
+                profile?.nickname?.takeIf { it.isNotBlank() } ?: rawReply.userName
+            } else rawReply.userName,
+            avatarUrl = rawReply.avatarUrl.ifBlank { profile?.avatarUrl.orEmpty() },
+            repliedTo = rawReply.repliedTo ?: fallbackRef
+        )
+
+        val diskUpdates = mutableListOf<Pair<CommentSortType, CommentPage>>()
+        synchronized(commentCacheLock) {
+            val floorKey = FloorCacheKey(trackId, parentCommentId)
+            val floorEntry = floorMemoryCache[floorKey]
+            if (floorEntry != null) {
+                val filtered = floorEntry.page.comments.filterNot { it.commentId == enriched.commentId }
+                val newFloor = floorEntry.page.copy(
+                    comments = listOf(enriched) + filtered,
+                    totalCount = floorEntry.page.totalCount + 1L
+                )
+                floorMemoryCache[floorKey] = CachedFloorPage(newFloor, System.currentTimeMillis())
+            }
+            CommentSortType.entries.forEach { sort ->
+                val key = CommentCacheKey(trackId, sort)
+                val entry = commentMemoryCache[key] ?: return@forEach
+                val updatedComments = entry.page.comments.map { c ->
+                    if (c.commentId == parentCommentId) c.copy(replyCount = c.replyCount + 1) else c
+                }
+                val newPage = entry.page.copy(
+                    comments = updatedComments,
+                    totalCount = entry.page.totalCount + 1L
+                )
+                commentMemoryCache[key] = entry.copy(page = newPage)
+                diskUpdates += sort to newPage
+            }
+        }
+        diskUpdates.forEach { (sort, page) ->
+            val diskPayload = page.copy(comments = page.comments.take(COMMENT_DISK_FIRST_PAGE_LIMIT))
+            pageCache.put(commentDiskKey(trackId, sort), diskPayload, CommentPage.serializer())
+        }
+        return Result.success(enriched)
+    }
 
     suspend fun downloadTrack(track: Track, quality: AudioQuality): Result<File> {
         val urlInfo = api.getTrackUrl(track.id, quality)
