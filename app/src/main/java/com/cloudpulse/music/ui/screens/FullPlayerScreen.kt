@@ -1922,26 +1922,37 @@ private fun CommentItemCard(
             }
         }
 
-        // 被回复引用条（过滤掉直接回复楼主时冗余的引用）
+        // 被回复引用条（过滤掉直接回复楼主时冗余的引用；适配深浅双色模式）
         val ref = comment.repliedTo?.takeIf {
             it.content.isNotBlank() && (hideRepliedRefId == 0L || it.commentId != hideRepliedRefId)
         }
         if (ref != null) {
+            val quoteBg = if (palette.isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.045f)
+            val quoteBar = if (palette.isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.20f)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(palette.pillBg.copy(alpha = 0.55f))
+                    .background(quoteBg)
                     .padding(horizontal = 9.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(16.dp)
+                        .clip(CircleShape)
+                        .background(quoteBar)
+                )
                 Text(
                     text = if (ref.userName.isNotBlank()) "@${ref.userName}：${ref.content}" else ref.content,
                     color = palette.fgSecondary,
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -1985,21 +1996,16 @@ private fun CommentItemCard(
         }
 
         if (showReplyCountEntry && comment.replyCount > 0) {
-            Row(
+            Text(
+                text = "查看 ${comment.replyCount} 条回复 ›",
+                color = palette.accentCyan,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.pillBg.copy(alpha = 0.7f))
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable(onClick = onOpenFloor)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "查看 ${comment.replyCount} 条回复 ›",
-                    color = palette.accentCyan,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+                    .padding(vertical = 2.dp, horizontal = 2.dp)
+            )
         }
     }
 }

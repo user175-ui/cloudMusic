@@ -892,6 +892,8 @@ class NeteaseApiClient(
 
     /**
      * 分页获取某条评论下的楼中楼回复。
+     * 网易云真实端点为 /api/resource/comment/floor/get（weapi 为 /weapi/resource/comment/floor/get），
+     * 参数使用 threadId = R_SO_4_<songId>、parentCommentId、time（首页 -1）、limit。
      */
     suspend fun getFloorCommentsPage(
         songId: Long,
@@ -901,16 +903,15 @@ class NeteaseApiClient(
     ): FloorCommentPage {
         val payload = buildJsonObject {
             put("parentCommentId", parentCommentId)
-            put("type", 0)
-            put("id", songId)
-            put("limit", limit.coerceIn(1, 50))
+            put("threadId", "R_SO_4_$songId")
             put("time", cursorTime)
+            put("limit", limit.coerceIn(1, 50))
         }
-        val eResp = postEApi("/api/comment/floor/get", payload)
+        val eResp = postEApi("/api/resource/comment/floor/get", payload)
         val obj = if (eResp != null && eResp.int("code") == 200 && eResp["data"] is JsonObject) {
             eResp
         } else {
-            postWeApi("/weapi/comment/floor/get", payload)
+            postWeApi("/weapi/resource/comment/floor/get", payload)
         } ?: return FloorCommentPage()
 
         if (obj.int("code") != 200) return FloorCommentPage()

@@ -223,6 +223,8 @@ class NeteaseCommentApiTest {
             cursorTime = -1L
         )
 
+        val recorded = server.takeRequest()
+        assertEquals("/eapi/resource/comment/floor/get", recorded.path)
         assertEquals(3L, floor.totalCount)
         assertTrue(floor.hasMore)
         assertEquals(1700000500000L, floor.cursorTime)
