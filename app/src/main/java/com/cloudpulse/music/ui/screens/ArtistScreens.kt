@@ -20,10 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,7 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +61,7 @@ import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.components.sizedImageUrl
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
 import com.kyant.backdrop.Backdrop
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -99,6 +105,46 @@ fun ArtistDetailScreen(
     var albumsLoading by remember(artist.id) { mutableStateOf(false) }
     var hasMoreAlbums by remember(artist.id) { mutableStateOf(false) }
     var togglingSub by remember(artist.id) { mutableStateOf(false) }
+
+    var songQuery by remember(artist.id) { mutableStateOf("") }
+    var remoteSearchedSongs by remember(artist.id) { mutableStateOf<List<Track>>(emptyList()) }
+    var searchingRemoteSongs by remember(artist.id) { mutableStateOf(false) }
+    val trimmedSongQuery = songQuery.trim()
+
+    LaunchedEffect(artistInfo.id, artistInfo.name, trimmedSongQuery) {
+        if (trimmedSongQuery.isEmpty()) {
+            remoteSearchedSongs = emptyList()
+            searchingRemoteSongs = false
+            return@LaunchedEffect
+        }
+        searchingRemoteSongs = true
+        delay(280L)
+        // 优先穿透该歌手自有全量单曲库（绕开网易云全局搜索对无版权录音室原唱的屏蔽）
+        val catalogHits = repository.searchSongsInArtistCatalog(
+            artistId = artistInfo.id,
+            keyword = trimmedSongQuery,
+            artistNameHint = artistInfo.name,
+            maxPages = 8
+        )
+        remoteSearchedSongs = catalogHits
+        searchingRemoteSongs = false
+    }
+
+    val displayedSongs = remember(songs, remoteSearchedSongs, trimmedSongQuery) {
+        if (trimmedSongQuery.isEmpty()) {
+            songs
+        } else {
+            val localMatches = songs.filter { t ->
+                t.title.contains(trimmedSongQuery, ignoreCase = true) ||
+                    t.album.contains(trimmedSongQuery, ignoreCase = true)
+            }
+            val merged = LinkedHashMap<Long, Track>()
+            // 歌手曲库穿透结果已按原唱优先排序，放前面让录音室原唱排在 Live 之前
+            remoteSearchedSongs.forEach { merged[it.id] = it }
+            localMatches.forEach { merged.putIfAbsent(it.id, it) }
+            merged.values.toList()
+        }
+    }
 
     LaunchedEffect(artist.id) {
         songsLoading = true
@@ -321,6 +367,74 @@ fun ArtistDetailScreen(
 
         // 内容区（真正 LazyColumn 虚拟化懒加载）
         if (segment == 0) {
+            if (!songsLoading && songs.isNotEmpty()) {
+                item(key = "artist_song_search_bar") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp)
+                            .clip(CircleShape)
+                            .background(colors.contentSurface)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "搜索歌手歌曲",
+                            tint = colors.fgMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (songQuery.isEmpty()) {
+                                Text(
+                                    text = "搜索 ${artistInfo.name} 的歌曲或专辑",
+                                    color = colors.fgMuted,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = songQuery,
+                                onValueChange = { songQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.fg, fontSize = 13.5.sp),
+                                cursorBrush = SolidColor(colors.fg),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchingRemoteSongs) {
+                            Spacer(Modifier.width(6.dp))
+                            CircularProgressIndicator(
+                                color = colors.fgMuted,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else if (trimmedSongQuery.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "${displayedSongs.size} 首",
+                                color = colors.fgMuted,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (songQuery.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清除搜索",
+                                tint = colors.fgSecondary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .clickable { songQuery = "" }
+                            )
+                        }
+                    }
+                }
+            }
+
             if (songsLoading) {
                 item(key = "artist_songs_loading") {
                     Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
@@ -340,10 +454,41 @@ fun ArtistDetailScreen(
                         Text("暂无可展示歌曲", color = colors.fgMuted, fontSize = 13.sp)
                     }
                 }
+            } else if (displayedSongs.isEmpty()) {
+                item(key = "artist_songs_filter_empty") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(colors.contentSurface)
+                            .padding(vertical = 32.dp, horizontal = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = if (searchingRemoteSongs) "正在搜索 ${artistInfo.name} 的全部歌曲…" else "未找到「$trimmedSongQuery」相关歌曲",
+                            color = colors.fgMuted,
+                            fontSize = 13.sp
+                        )
+                        if (!searchingRemoteSongs) {
+                            Text(
+                                text = "清空搜索",
+                                color = colors.fg,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.contentActive)
+                                    .clickable { songQuery = "" }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
             } else {
-                val lastSong = songs.lastIndex
+                val lastSong = displayedSongs.lastIndex
                 itemsIndexed(
-                    items = songs,
+                    items = displayedSongs,
                     key = { idx, t -> "artist_song_${t.id}_$idx" }
                 ) { idx, track ->
                     val shape = when {
@@ -368,13 +513,16 @@ fun ArtistDetailScreen(
                             track = track,
                             isCurrent = track.id == currentTrackId,
                             isDownloaded = downloadedIds.contains(track.id),
-                            onClick = { onPlayTracks(songs, idx, "歌手 · ${artistInfo.name}") },
+                            onClick = {
+                                val playQueue = if (trimmedSongQuery.isEmpty()) songs else displayedSongs
+                                onPlayTracks(playQueue, idx, "歌手 · ${artistInfo.name}")
+                            },
                             onMoreClick = { onTrackMoreClick(track) }
                         )
                     }
                 }
 
-                if (hasMoreSongs) {
+                if (hasMoreSongs && trimmedSongQuery.isEmpty()) {
                     item(key = "artist_load_more_songs") {
                         Box(
                             modifier = Modifier

@@ -2,22 +2,31 @@ package com.cloudpulse.music.data
 
 import com.cloudpulse.music.data.api.NeteaseApiClient
 import com.cloudpulse.music.data.api.PersistentCookieJar
+import com.cloudpulse.music.data.fallback.AudioFallbackResolver
+import com.cloudpulse.music.data.fallback.OriginalTrackMatcher
 import com.cloudpulse.music.data.local.DailyListenStatEntity
+import com.cloudpulse.music.data.local.FallbackMappingEntity
+import com.cloudpulse.music.data.local.LocalLikedTrackEntity
 import com.cloudpulse.music.data.local.MusicDao
 import com.cloudpulse.music.data.local.PageCacheStore
 import com.cloudpulse.music.data.local.RecentPlayEntity
 import com.cloudpulse.music.data.local.SearchHistoryEntity
 import com.cloudpulse.music.data.local.TrackDownloadManager
+import com.cloudpulse.music.data.local.UserPreferences
+import com.cloudpulse.music.data.sync.GistSyncSummary
+import com.cloudpulse.music.data.sync.GitHubGistSyncManager
 import com.cloudpulse.music.data.model.AlbumDetail
 import com.cloudpulse.music.data.model.AlbumSummary
 import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.ArtistDetail
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.AudioSourceProvider
 import com.cloudpulse.music.data.model.CommentPage
 import com.cloudpulse.music.data.model.CommentSortType
 import com.cloudpulse.music.data.model.DiscoverCard
 import com.cloudpulse.music.data.model.DiscoverCardKind
 import com.cloudpulse.music.data.model.DiscoverSnapshot
+import com.cloudpulse.music.data.model.FallbackCandidate
 import com.cloudpulse.music.data.model.FloorCommentPage
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.LyricLine
@@ -32,13 +41,18 @@ import com.cloudpulse.music.data.model.ToplistSummary
 import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.data.model.TrackUrlInfo
 import com.cloudpulse.music.data.model.UserProfile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 import java.time.LocalDate
@@ -49,8 +63,12 @@ class MusicRepository(
     private val cookieJar: PersistentCookieJar,
     private val dao: MusicDao,
     val downloadManager: TrackDownloadManager,
-    private val pageCache: PageCacheStore
+    private val pageCache: PageCacheStore,
+    private val fallbackResolver: AudioFallbackResolver? = null,
+    private val preferences: UserPreferences? = null,
+    private val gistSyncManager: GitHubGistSyncManager? = null
 ) {
+    private val bgSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     companion object {
         private const val DISCOVER_TTL_MS = 15L * 60L * 1000L
         private const val HOT_SEARCH_TTL_MS = 15L * 60L * 1000L
@@ -92,6 +110,13 @@ class MusicRepository(
     private val _likedTrackIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedTrackIds: StateFlow<Set<Long>> = _likedTrackIds.asStateFlow()
 
+    @Volatile private var cachedLocalLikedTracks: List<Track> = emptyList()
+
+    data class LikeToggleResult(
+        val liked: Boolean,
+        val isLocalOnly: Boolean = false
+    )
+
     private val _userPlaylists = MutableStateFlow<List<Playlist>>(emptyList())
     val userPlaylists: StateFlow<List<Playlist>> = _userPlaylists.asStateFlow()
 
@@ -99,6 +124,8 @@ class MusicRepository(
     val subscribedArtistIds: StateFlow<Set<Long>> = _subscribedArtistIds.asStateFlow()
 
     private val redCountCache = ConcurrentHashMap<Long, String>()
+    private data class CachedArtistCatalog(val tracks: List<Track>, val exhausted: Boolean)
+    private val artistCatalogCache = ConcurrentHashMap<Long, CachedArtistCatalog>()
 
     fun isLoggedIn(): Boolean = cookieJar.hasMusicU() && _userProfile.value != null
 
@@ -130,9 +157,13 @@ class MusicRepository(
 
     suspend fun refreshAccountState(): UserProfile? {
         val prevUid = _userProfile.value?.userId
+        val localLiked = dao.getAllLocalLikedTracks().map { it.toTrack() }
+        cachedLocalLikedTracks = localLiked
+        val localLikedIds = localLiked.mapTo(HashSet()) { it.id }
+
         if (!cookieJar.hasMusicU()) {
             _userProfile.value = null
-            _likedTrackIds.value = emptySet()
+            _likedTrackIds.value = localLikedIds
             _userPlaylists.value = emptyList()
             _subscribedArtistIds.value = emptySet()
             if (prevUid != null) clearCommentCaches()
@@ -144,11 +175,46 @@ class MusicRepository(
             clearCommentCaches()
         }
         if (profile != null) {
-            _likedTrackIds.value = api.getLikeList(profile.userId)
+            _likedTrackIds.value = api.getLikeList(profile.userId) + localLikedIds
             _userPlaylists.value = api.getUserPlaylists(profile.userId)
             _subscribedArtistIds.value = api.getSubscribedArtistIds()
         }
+        triggerSilentGistSync()
         return profile
+    }
+
+    /** 主动执行一次 GitHub Gist 双向同步，并刷新本机红心内存态与歌单缓存。 */
+    suspend fun syncWithGist(): Result<GistSyncSummary> {
+        val manager = gistSyncManager
+            ?: return Result.failure(IllegalStateException("同步服务未初始化"))
+        val res = manager.syncNow()
+        if (res.isSuccess) {
+            refreshLocalLikedMemoryState()
+        }
+        return res
+    }
+
+    private fun triggerSilentGistSync() {
+        val manager = gistSyncManager ?: return
+        val prefs = preferences ?: return
+        bgSyncScope.launch {
+            val cfg = runCatching { prefs.gistSyncConfig.first() }.getOrNull() ?: return@launch
+            if (!cfg.isConfigured) return@launch
+            val res = runCatching { manager.syncNow() }.getOrNull()
+            if (res?.isSuccess == true) {
+                refreshLocalLikedMemoryState()
+            }
+        }
+    }
+
+    private suspend fun refreshLocalLikedMemoryState() {
+        val prevLocalIds = cachedLocalLikedTracks.mapTo(HashSet()) { it.id }
+        val freshLocal = dao.getAllLocalLikedTracks().map { it.toTrack() }
+        cachedLocalLikedTracks = freshLocal
+        val freshLocalIds = freshLocal.mapTo(HashSet()) { it.id }
+        val cloudOnly = _likedTrackIds.value - prevLocalIds
+        _likedTrackIds.value = cloudOnly + freshLocalIds
+        getLikedPlaylistId()?.let { pageCache.clearKeys("playlist_$it") }
     }
 
     suspend fun refreshUserPlaylists() {
@@ -475,25 +541,45 @@ class MusicRepository(
     suspend fun getDailyRecommendSongs(): List<Track> = api.getDailyRecommendSongs()
     suspend fun getPersonalizedPlaylists(): List<Playlist> = api.getPersonalizedPlaylists()
 
-    fun peekPlaylistTracks(playlistId: Long): PageCacheStore.SnapshotResult<List<Track>>? =
-        pageCache.peekMemory("playlist_$playlistId", PLAYLIST_TTL_MS)
+    private fun mergeWithLocalLikedIfNeeded(playlistId: Long, tracks: List<Track>): List<Track> {
+        if (playlistId != getLikedPlaylistId() || cachedLocalLikedTracks.isEmpty()) return tracks
+        val merged = LinkedHashMap<Long, Track>(cachedLocalLikedTracks.size + tracks.size)
+        cachedLocalLikedTracks.forEach { merged[it.id] = it }
+        tracks.forEach { merged.putIfAbsent(it.id, it) }
+        return merged.values.toList()
+    }
 
-    suspend fun loadPlaylistTracksSnapshot(playlistId: Long): PageCacheStore.SnapshotResult<List<Track>>? =
-        pageCache.loadSnapshot("playlist_$playlistId", PLAYLIST_TTL_MS, ListSerializer(Track.serializer()))
+    fun peekPlaylistTracks(playlistId: Long): PageCacheStore.SnapshotResult<List<Track>>? =
+        pageCache.peekMemory<List<Track>>("playlist_$playlistId", PLAYLIST_TTL_MS)?.let { snap ->
+            snap.copy(data = mergeWithLocalLikedIfNeeded(playlistId, snap.data))
+        }
+
+    suspend fun loadPlaylistTracksSnapshot(playlistId: Long): PageCacheStore.SnapshotResult<List<Track>>? {
+        if (playlistId == getLikedPlaylistId()) {
+            cachedLocalLikedTracks = dao.getAllLocalLikedTracks().map { it.toTrack() }
+        }
+        return pageCache.loadSnapshot("playlist_$playlistId", PLAYLIST_TTL_MS, ListSerializer(Track.serializer()))?.let { snap ->
+            snap.copy(data = mergeWithLocalLikedIfNeeded(playlistId, snap.data))
+        }
+    }
 
     suspend fun getPlaylistTracks(playlistId: Long, forceRefresh: Boolean = false): List<Track> {
         val key = "playlist_$playlistId"
+        if (playlistId == getLikedPlaylistId()) {
+            cachedLocalLikedTracks = dao.getAllLocalLikedTracks().map { it.toTrack() }
+        }
         if (!forceRefresh) {
             pageCache.peekMemory<List<Track>>(key, PLAYLIST_TTL_MS)
                 ?.takeIf { it.isFresh }
-                ?.let { return it.data }
+                ?.let { return mergeWithLocalLikedIfNeeded(playlistId, it.data) }
         }
         val fresh = api.getPlaylistTracks(playlistId)
         if (fresh.isNotEmpty()) {
             pageCache.put(key, fresh, ListSerializer(Track.serializer()))
-            return fresh
+            return mergeWithLocalLikedIfNeeded(playlistId, fresh)
         }
-        return pageCache.peekMemory<List<Track>>(key, PLAYLIST_TTL_MS)?.data.orEmpty()
+        val fallback = pageCache.peekMemory<List<Track>>(key, PLAYLIST_TTL_MS)?.data.orEmpty()
+        return mergeWithLocalLikedIfNeeded(playlistId, fallback)
     }
 
     fun peekHotSearchList(): PageCacheStore.SnapshotResult<List<HotSearchItem>>? =
@@ -516,8 +602,8 @@ class MusicRepository(
         return pageCache.peekMemory<List<HotSearchItem>>(KEY_HOT_SEARCH, HOT_SEARCH_TTL_MS)?.data.orEmpty()
     }
 
-    suspend fun searchSongs(keyword: String): List<Track> {
-        saveSearchHistory(keyword)
+    suspend fun searchSongs(keyword: String, recordHistory: Boolean = true): List<Track> {
+        if (recordHistory) saveSearchHistory(keyword)
         return api.searchSongs(keyword)
     }
 
@@ -625,6 +711,88 @@ class MusicRepository(
         limit: Int = 50
     ): Pair<List<Track>, Boolean> = api.getArtistSongs(artistId, offset, limit)
 
+    /**
+     * 穿透歌手自有曲库检索歌曲（绕过网易云搜索接口对无版权录音室原唱的屏蔽）：
+     * 按每页 100 首扫描并缓存于内存，仅对命中的歌曲批量补全高清封面，并按原唱优先排序。
+     */
+    suspend fun searchSongsInArtistCatalog(
+        artistId: Long,
+        keyword: String,
+        artistNameHint: String = "",
+        maxPages: Int = 5
+    ): List<Track> {
+        val cleanKw = keyword.trim()
+        if (artistId <= 0L || cleanKw.isEmpty()) return emptyList()
+        val kwTokens = cleanKw.split(Regex("\\s+"))
+            .map { OriginalTrackMatcher.normalizeText(it) }
+            .filter { it.isNotEmpty() }
+            .filterNot { token ->
+                artistNameHint.isNotBlank() &&
+                    OriginalTrackMatcher.normalizeText(artistNameHint) == token
+            }
+        val effectiveTokens = if (kwTokens.isNotEmpty()) kwTokens else listOf(OriginalTrackMatcher.normalizeText(cleanKw))
+
+        fun matches(track: Track): Boolean {
+            val normTitle = OriginalTrackMatcher.normalizeText(track.title)
+            val normAlbum = OriginalTrackMatcher.normalizeText(track.album)
+            return effectiveTokens.all { token ->
+                normTitle.contains(token) || normAlbum.contains(token)
+            }
+        }
+
+        val existing = artistCatalogCache[artistId]
+        val accumulated = LinkedHashMap<Long, Track>()
+        existing?.tracks?.forEach { accumulated[it.id] = it }
+        var exhausted = existing?.exhausted == true
+
+        var pagesFetched = 0
+        var offset = accumulated.size
+        while (!exhausted && pagesFetched < maxPages) {
+            // 若已有缓存且已命中精确原唱（非 Live/翻唱），提前结束不继续扫后页
+            if (pagesFetched > 0 || existing != null) {
+                val quickHits = accumulated.values.filter(::matches)
+                val hasCleanOriginal = quickHits.any { t ->
+                    val lt = t.title.lowercase()
+                    !lt.contains("live") && !lt.contains("现场") && !lt.contains("翻唱") && !lt.contains("伴奏")
+                }
+                if (hasCleanOriginal) break
+            }
+            val (batch, more) = api.getArtistSongsRaw(artistId, offset = offset, limit = 100)
+            pagesFetched++
+            if (batch.isEmpty()) {
+                exhausted = true
+                break
+            }
+            val beforeSize = accumulated.size
+            batch.forEach { accumulated.putIfAbsent(it.id, it) }
+            offset += batch.size
+            if (!more || accumulated.size == beforeSize) {
+                exhausted = true
+            }
+        }
+        artistCatalogCache[artistId] = CachedArtistCatalog(accumulated.values.toList(), exhausted)
+
+        val rawHits = accumulated.values.filter(::matches)
+        if (rawHits.isEmpty()) return emptyList()
+
+        // 仅对命中的歌曲批量补全高清封面与完整元数据
+        val missingCoverIds = rawHits.filter { it.coverUrl.isBlank() }.map { it.id }.distinct().take(40)
+        val detailMap = if (missingCoverIds.isNotEmpty()) {
+            runCatching { api.getSongsDetail(missingCoverIds) }
+                .getOrDefault(emptyList())
+                .associateBy { it.id }
+        } else {
+            emptyMap()
+        }
+        val hydrated = rawHits.map { detailMap[it.id] ?: it }
+        val rankKeyword = if (artistNameHint.isNotBlank() && !cleanKw.contains(artistNameHint, ignoreCase = true)) {
+            "$artistNameHint $cleanKw"
+        } else {
+            cleanKw
+        }
+        return OriginalTrackMatcher.rankSearchResults(rankKeyword, hydrated)
+    }
+
     suspend fun getArtistAlbums(
         artistId: Long,
         offset: Int = 0,
@@ -709,9 +877,42 @@ class MusicRepository(
         return pageCache.peekMemory<List<PlayRecordItem>>(key, PLAY_RECORD_TTL_MS)?.data.orEmpty()
     }
 
-    suspend fun toggleLike(trackId: Long): Boolean {
+    suspend fun toggleLike(track: Track): Result<LikeToggleResult> {
+        val trackId = track.id
         val currentlyLiked = _likedTrackIds.value.contains(trackId)
-        val ok = api.likeTrack(trackId, !currentlyLiked)
+        val targetLike = !currentlyLiked
+        val existedLocally = dao.getLocalLikedTrack(trackId) != null
+
+        // 若该曲目原本是本地红心，取消红心时直接删本地记录（并顺手尝试同步云端，不阻塞）
+        if (!targetLike && existedLocally) {
+            dao.deleteLocalLikedTrack(trackId)
+            preferences?.markLocalLikeDeleted(trackId)
+            cachedLocalLikedTracks = cachedLocalLikedTracks.filterNot { it.id == trackId }
+            downloadManager.removeTrackAudioCache(trackId)
+            _likedTrackIds.value = _likedTrackIds.value - trackId
+            runCatching { api.likeTrack(trackId, false) }
+            getLikedPlaylistId()?.let { pageCache.clearKeys("playlist_$it") }
+            triggerSilentGistSync()
+            return Result.success(LikeToggleResult(liked = false, isLocalOnly = true))
+        }
+
+        val radioRes = api.likeTrack(trackId, targetLike)
+        var ok = radioRes.isSuccess
+        var lastError = radioRes.exceptionOrNull()?.message
+
+        val likedPid = getLikedPlaylistId() ?: run {
+            refreshUserPlaylists()
+            getLikedPlaylistId()
+        }
+        if (!ok && likedPid != null) {
+            val fallbackRes = api.manipulatePlaylistTracks(likedPid, trackId, add = targetLike)
+            val alreadyIn = targetLike && fallbackRes.exceptionOrNull()?.message?.contains("已在") == true
+            ok = fallbackRes.isSuccess || alreadyIn
+            if (!ok) {
+                lastError = fallbackRes.exceptionOrNull()?.message ?: lastError
+            }
+        }
+
         if (ok) {
             _likedTrackIds.value = if (currentlyLiked) {
                 downloadManager.removeTrackAudioCache(trackId)
@@ -719,8 +920,43 @@ class MusicRepository(
             } else {
                 _likedTrackIds.value + trackId
             }
+            if (likedPid != null) {
+                pageCache.clearKeys("playlist_$likedPid")
+            }
+            return Result.success(LikeToggleResult(liked = targetLike, isLocalOnly = false))
         }
-        return ok
+
+        // 网易云服务端硬性拒收的下架/无版权歌曲：无缝转存本地红心并融合进「我喜欢的音乐」
+        val isUnavailableOnCloud = targetLike && (
+            lastError?.contains("下架") == true ||
+                lastError?.contains("无版权") == true ||
+                lastError?.contains("无法收藏") == true ||
+                lastError?.contains("版权") == true
+            )
+        if (isUnavailableOnCloud) {
+            dao.upsertLocalLikedTrack(
+                LocalLikedTrackEntity(
+                    trackId = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    coverUrl = track.coverUrl,
+                    durationMs = track.durationMs,
+                    fee = track.fee,
+                    likedAt = System.currentTimeMillis()
+                )
+            )
+            preferences?.unmarkLocalLikeDeleted(track.id)
+            cachedLocalLikedTracks = listOf(track) + cachedLocalLikedTracks.filterNot { it.id == track.id }
+            _likedTrackIds.value = _likedTrackIds.value + trackId
+            if (likedPid != null) {
+                pageCache.clearKeys("playlist_$likedPid")
+            }
+            triggerSilentGistSync()
+            return Result.success(LikeToggleResult(liked = true, isLocalOnly = true))
+        }
+
+        return Result.failure(IllegalStateException(lastError ?: "收藏操作失败"))
     }
 
     suspend fun getHeartModeTracks(seedTrackId: Long): List<Track> {
@@ -743,18 +979,56 @@ class MusicRepository(
 
     suspend fun getSimilarSongs(trackId: Long): List<Track> = api.getSimilarSongs(trackId)
 
-    suspend fun resolvePlayableSource(track: Track, quality: AudioQuality): TrackUrlInfo {
+    suspend fun resolvePlayableSource(
+        track: Track,
+        quality: AudioQuality,
+        enableFallback: Boolean = true,
+        fallbackOnTrial: Boolean = true,
+        forceRefreshFallback: Boolean = false
+    ): TrackUrlInfo {
         val downloaded = dao.getDownload(track.id)
         if (downloaded != null && File(downloaded.localPath).exists()) {
             return TrackUrlInfo(
                 url = File(downloaded.localPath).toURI().toString(),
                 isTrial = false,
                 br = 999000,
-                level = downloaded.qualityLabel
+                level = downloaded.qualityLabel,
+                provider = AudioSourceProvider.LOCAL,
+                sourceLabel = AudioSourceProvider.LOCAL.shortLabel
             )
         }
-        return api.getTrackUrl(track.id, quality)
+        // 若用户对该曲目手动绑定了备用音源，优先尊重手动绑定
+        val savedManual = fallbackResolver?.getSavedMapping(track.id)?.takeIf { it.isManual }
+        if (enableFallback && savedManual != null) {
+            val manualInfo = fallbackResolver.resolveFallback(track, forceRefresh = forceRefreshFallback)
+            if (manualInfo != null && !manualInfo.url.isNullOrBlank()) {
+                return manualInfo
+            }
+        }
+
+        val netease = api.getTrackUrl(track.id, quality)
+        val needFallback = netease.url.isNullOrBlank() || (netease.isTrial && fallbackOnTrial)
+        if (enableFallback && needFallback && fallbackResolver != null) {
+            val fallback = fallbackResolver.resolveFallback(track, forceRefresh = forceRefreshFallback)
+            if (fallback != null && !fallback.url.isNullOrBlank()) {
+                return fallback
+            }
+        }
+        return netease
     }
+
+    suspend fun searchFallbackCandidates(track: Track): List<FallbackCandidate> =
+        fallbackResolver?.searchCandidates(track).orEmpty()
+
+    suspend fun selectFallbackCandidate(trackId: Long, candidate: FallbackCandidate): TrackUrlInfo? =
+        fallbackResolver?.bindManualCandidate(trackId, candidate)
+
+    suspend fun clearFallbackMapping(trackId: Long) {
+        fallbackResolver?.clearMapping(trackId)
+    }
+
+    suspend fun getSavedFallbackMapping(trackId: Long): FallbackMappingEntity? =
+        fallbackResolver?.getSavedMapping(trackId)
 
     suspend fun getLyric(trackId: Long): List<LyricLine> {
         val key = "lyric_$trackId"
@@ -1135,8 +1409,22 @@ class MusicRepository(
         return Result.success(enriched)
     }
 
-    suspend fun downloadTrack(track: Track, quality: AudioQuality): Result<File> {
-        val urlInfo = api.getTrackUrl(track.id, quality)
+    suspend fun downloadTrack(
+        track: Track,
+        quality: AudioQuality,
+        enableFallback: Boolean = true,
+        fallbackOnTrial: Boolean = true
+    ): Result<File> {
+        val existing = dao.getDownload(track.id)
+        if (existing != null && File(existing.localPath).exists()) {
+            return Result.success(File(existing.localPath))
+        }
+        val urlInfo = resolvePlayableSource(
+            track = track,
+            quality = quality,
+            enableFallback = enableFallback,
+            fallbackOnTrial = fallbackOnTrial
+        )
         val url = urlInfo.url ?: return Result.failure(IllegalStateException("暂无可下载音源（可能受 VIP 限制）"))
         val result = downloadManager.downloadTrack(track, url, quality)
         if (result.isSuccess) {

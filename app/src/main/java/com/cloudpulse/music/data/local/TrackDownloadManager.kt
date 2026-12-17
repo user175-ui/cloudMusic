@@ -38,7 +38,13 @@ class TrackDownloadManager(
             }
             _downloadingIds.update { it + track.id }
             try {
-                val ext = if (url.contains(".flac", ignoreCase = true)) "flac" else "mp3"
+                val ext = when {
+                    url.contains(".flac", ignoreCase = true) -> "flac"
+                    url.contains(".m4s", ignoreCase = true) ||
+                        url.contains(".m4a", ignoreCase = true) ||
+                        url.contains("bilivideo", ignoreCase = true) -> "m4a"
+                    else -> "mp3"
+                }
                 val targetFile = File(downloadDir(), "${track.id}.$ext")
                 val request = Request.Builder().url(url).build()
                 httpClient.newCall(request).execute().use { resp ->

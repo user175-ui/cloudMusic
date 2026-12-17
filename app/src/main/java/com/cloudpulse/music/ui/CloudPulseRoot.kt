@@ -445,13 +445,26 @@ fun CloudPulseRoot(container: AppContainer) {
                                         equalizerProcessor = container.equalizerProcessor,
                                         isVisible = isCurrentDisplayed && subRouteStack.isEmpty() && !fullPlayerOpen,
                                         onToggleLike = { trackId ->
+                                            val targetTrack = playerState.currentTrack?.takeIf { it.id == trackId }
+                                                ?: playerState.queue.firstOrNull { it.id == trackId }
                                             if (userProfile == null) {
                                                 showLoginSheet = true
-                                            } else {
+                                            } else if (targetTrack != null) {
                                                 scope.launch {
-                                                    repository.toggleLike(trackId)
+                                                    val res = repository.toggleLike(targetTrack)
                                                     playerController.emitToast(
-                                                        if (repository.likedTrackIds.value.contains(trackId)) "已加入「我喜欢的音乐」" else "已取消红心"
+                                                        res.fold(
+                                                            onSuccess = { r ->
+                                                                when {
+                                                                    r.liked && r.isLocalOnly -> "已加入「我喜欢的音乐」（本地红心）"
+                                                                    r.liked -> "已加入「我喜欢的音乐」"
+                                                                    else -> "已取消红心"
+                                                                }
+                                                            },
+                                                            onFailure = { err ->
+                                                                "收藏失败：${err.message ?: "请稍后重试"}"
+                                                            }
+                                                        )
                                                     )
                                                 }
                                             }
@@ -778,9 +791,20 @@ fun CloudPulseRoot(container: AppContainer) {
                                 showLoginSheet = true
                             } else {
                                 scope.launch {
-                                    repository.toggleLike(currentPlaying.id)
+                                    val res = repository.toggleLike(currentPlaying)
                                     playerController.emitToast(
-                                        if (repository.likedTrackIds.value.contains(currentPlaying.id)) "已加入「我喜欢的音乐」" else "已取消红心"
+                                        res.fold(
+                                            onSuccess = { r ->
+                                                when {
+                                                    r.liked && r.isLocalOnly -> "已加入「我喜欢的音乐」（本地红心）"
+                                                    r.liked -> "已加入「我喜欢的音乐」"
+                                                    else -> "已取消红心"
+                                                }
+                                            },
+                                            onFailure = { err ->
+                                                "收藏失败：${err.message ?: "请稍后重试"}"
+                                            }
+                                        )
                                     )
                                 }
                             }
@@ -827,9 +851,20 @@ fun CloudPulseRoot(container: AppContainer) {
                                 showLoginSheet = true
                             } else {
                                 scope.launch {
-                                    repository.toggleLike(cur.id)
+                                    val res = repository.toggleLike(cur)
                                     playerController.emitToast(
-                                        if (repository.likedTrackIds.value.contains(cur.id)) "已加入「我喜欢的音乐」" else "已取消红心"
+                                        res.fold(
+                                            onSuccess = { r ->
+                                                when {
+                                                    r.liked && r.isLocalOnly -> "已加入「我喜欢的音乐」（本地红心）"
+                                                    r.liked -> "已加入「我喜欢的音乐」"
+                                                    else -> "已取消红心"
+                                                }
+                                            },
+                                            onFailure = { err ->
+                                                "收藏失败：${err.message ?: "请稍后重试"}"
+                                            }
+                                        )
                                     )
                                 }
                             }
@@ -921,8 +956,21 @@ fun CloudPulseRoot(container: AppContainer) {
                                 showLoginSheet = true
                             } else {
                                 scope.launch {
-                                    repository.toggleLike(t.id)
-                                    playerController.emitToast("已更新红心状态")
+                                    val res = repository.toggleLike(t)
+                                    playerController.emitToast(
+                                        res.fold(
+                                            onSuccess = { r ->
+                                                when {
+                                                    r.liked && r.isLocalOnly -> "已加入「我喜欢的音乐」（本地红心）"
+                                                    r.liked -> "已加入「我喜欢的音乐」"
+                                                    else -> "已取消红心"
+                                                }
+                                            },
+                                            onFailure = { err ->
+                                                "收藏失败：${err.message ?: "请稍后重试"}"
+                                            }
+                                        )
+                                    )
                                 }
                             }
                             actionTrack = null

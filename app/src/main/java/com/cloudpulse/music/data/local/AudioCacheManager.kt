@@ -128,8 +128,12 @@ class AudioCacheManager(context: Context) {
     companion object {
         private const val LIKED_KEY_PREFIX = "liked_"
 
-        fun likedCacheKey(trackId: Long, qualityName: String): String =
-            "${LIKED_KEY_PREFIX}${trackId}_${qualityName}"
+        fun likedCacheKey(trackId: Long, qualityName: String, sourceTag: String = ""): String =
+            if (sourceTag.isBlank()) {
+                "${LIKED_KEY_PREFIX}${trackId}_${qualityName}"
+            } else {
+                "${LIKED_KEY_PREFIX}${trackId}_${sourceTag}"
+            }
 
         fun isLikedCacheKey(key: String?): Boolean =
             key != null && key.startsWith(LIKED_KEY_PREFIX)

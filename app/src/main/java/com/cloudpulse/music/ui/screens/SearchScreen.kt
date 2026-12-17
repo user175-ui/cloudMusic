@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.cloudpulse.music.data.MusicRepository
+import com.cloudpulse.music.data.fallback.OriginalTrackMatcher
 import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.HotSearchItem
 import com.cloudpulse.music.data.model.Playlist
@@ -184,15 +185,36 @@ fun SearchScreen(
         dismissKeyboard()
         scope.launch {
             searching = true
+            var baseSongs: List<Track> = emptyList()
+            var foundArtists: List<ArtistBrief> = emptyList()
             coroutineScope {
                 val songsJob = async { repository.searchSongs(k) }
                 val artistsJob = async { repository.searchArtists(k) }
                 val playlistsJob = async { repository.searchPlaylists(k) }
-                songResults = songsJob.await()
-                artistResults = artistsJob.await()
+                baseSongs = songsJob.await()
+                foundArtists = artistsJob.await()
+                songResults = baseSongs
+                artistResults = foundArtists
                 playlistResults = playlistsJob.await()
             }
             searching = false
+
+            // 若命中高相关歌手（如搜「晴天」命中周杰伦），后台穿透其曲库捞回被网易云隐藏的录音室原唱并置顶
+            val topArtist = foundArtists.firstOrNull()
+            if (topArtist != null) {
+                val catalogHits = repository.searchSongsInArtistCatalog(
+                    artistId = topArtist.id,
+                    keyword = k,
+                    artistNameHint = topArtist.name,
+                    maxPages = 4
+                )
+                if (catalogHits.isNotEmpty() && query.trim() == k) {
+                    val merged = LinkedHashMap<Long, Track>(catalogHits.size + baseSongs.size)
+                    catalogHits.forEach { merged[it.id] = it }
+                    baseSongs.forEach { merged.putIfAbsent(it.id, it) }
+                    songResults = OriginalTrackMatcher.rankSearchResults(k, merged.values.toList())
+                }
+            }
         }
     }
 

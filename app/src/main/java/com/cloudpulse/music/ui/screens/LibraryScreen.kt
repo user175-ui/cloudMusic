@@ -25,16 +25,19 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,8 +62,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +74,7 @@ import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
 import com.cloudpulse.music.data.MusicRepository
 import com.cloudpulse.music.data.local.AudioCacheLimit
+import com.cloudpulse.music.data.local.GistSyncConfig
 import com.cloudpulse.music.data.local.GlassThemeMode
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.model.AudioQuality
@@ -519,6 +525,22 @@ fun PlaylistDetailScreen(
     var loading by remember(playlist.id) { mutableStateOf(initialTracks == null) }
     var showDeleteConfirm by remember(playlist.id) { mutableStateOf(false) }
     var togglingSubscribe by remember(playlist.id) { mutableStateOf(false) }
+    var filterQuery by remember(playlist.id) { mutableStateOf("") }
+
+    val trimmedQuery = filterQuery.trim()
+    val displayedEntries = remember(tracks, trimmedQuery, isLikedPlaylist) {
+        if (!isLikedPlaylist || trimmedQuery.isEmpty()) {
+            tracks.mapIndexed { idx, track -> idx to track }
+        } else {
+            tracks.mapIndexedNotNull { idx, track ->
+                val matched = track.title.contains(trimmedQuery, ignoreCase = true) ||
+                    track.artist.contains(trimmedQuery, ignoreCase = true) ||
+                    track.album.contains(trimmedQuery, ignoreCase = true) ||
+                    track.artists.any { it.name.contains(trimmedQuery, ignoreCase = true) }
+                if (matched) idx to track else null
+            }
+        }
+    }
 
     LaunchedEffect(playlist.id, tracksRefreshKey) {
         if (tracksRefreshKey > 0) {
@@ -724,6 +746,67 @@ fun PlaylistDetailScreen(
             }
         }
 
+        if (isLikedPlaylist && !loading && tracks.isNotEmpty()) {
+            item(key = "liked_search_bar") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                        .clip(CircleShape)
+                        .background(colors.contentSurface)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "搜索",
+                        tint = colors.fgMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (filterQuery.isEmpty()) {
+                            Text(
+                                text = "搜索我喜欢的歌名、歌手或专辑",
+                                color = colors.fgMuted,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = filterQuery,
+                            onValueChange = { filterQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = colors.fg, fontSize = 13.5.sp),
+                            cursorBrush = SolidColor(colors.fg),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (trimmedQuery.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${displayedEntries.size}/${tracks.size}",
+                            color = colors.fgMuted,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    if (filterQuery.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清除搜索",
+                            tint = colors.fgSecondary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable { filterQuery = "" }
+                        )
+                    }
+                }
+            }
+        }
+
         if (loading) {
             item(key = "loading") {
                 Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
@@ -747,12 +830,41 @@ fun PlaylistDetailScreen(
                     )
                 }
             }
+        } else if (displayedEntries.isEmpty()) {
+            item(key = "filter_empty") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(colors.contentSurface)
+                        .padding(vertical = 32.dp, horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "未找到包含「$trimmedQuery」的歌曲",
+                        color = colors.fgMuted,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "清空筛选",
+                        color = colors.fg,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.contentActive)
+                            .clickable { filterQuery = "" }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
         } else {
-            val lastIdx = tracks.lastIndex
+            val lastIdx = displayedEntries.lastIndex
             itemsIndexed(
-                items = tracks,
-                key = { idx, track -> "${track.id}_$idx" }
-            ) { idx, track ->
+                items = displayedEntries,
+                key = { _, entry -> "${entry.second.id}_${entry.first}" }
+            ) { idx, (originalIdx, track) ->
                 val itemShape = when {
                     lastIdx == 0 -> RoundedCornerShape(26.dp)
                     idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
@@ -775,7 +887,7 @@ fun PlaylistDetailScreen(
                         track = track,
                         isCurrent = track.id == currentTrackId,
                         isDownloaded = downloadedIds.contains(track.id),
-                        onClick = { onPlayTracks(tracks, idx, "正在播放 · ${playlist.name}") },
+                        onClick = { onPlayTracks(tracks, originalIdx, "正在播放 · ${playlist.name}") },
                         onMoreClick = { onTrackMoreClick(track) }
                     )
                 }
@@ -1270,6 +1382,11 @@ fun SettingsScreen(
     val profile by repository.userProfile.collectAsState()
     val allowSimultaneous by preferences.allowSimultaneousPlayback.collectAsState(initial = true)
     val cacheLimit by preferences.audioCacheLimit.collectAsState(initial = AudioCacheLimit.MB_512)
+    val enableAudioFallback by preferences.enableAudioFallback.collectAsState(initial = true)
+    val fallbackOnTrial by preferences.fallbackOnTrial.collectAsState(initial = true)
+    val gistConfig by preferences.gistSyncConfig.collectAsState(initial = GistSyncConfig())
+    var showGistDialog by remember { mutableStateOf(false) }
+    var syncingGist by remember { mutableStateOf(false) }
     val eqConfig by preferences.equalizerConfig.collectAsState(initial = EqualizerConfig())
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var cacheBytes by remember { mutableStateOf(0L) }
@@ -1488,6 +1605,138 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("无版权歌曲自动换源", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("网易云灰歌无感匹配 B站原唱音频流，保留原歌词与评论", color = colors.fgSecondary, fontSize = 12.sp)
+                    }
+                    Row(
+                        modifier = Modifier.clip(CircleShape).background(colors.contentActive).padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(true to "开启", false to "关闭").forEach { (enabled, label) ->
+                            val act = enableAudioFallback == enabled
+                            Text(
+                                text = label,
+                                color = if (act) colors.primaryBtnFg else colors.fgSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (act) colors.primaryBtnBg else Color.Transparent)
+                                    .clickable {
+                                        scope.launch { preferences.setEnableAudioFallback(enabled) }
+                                        onToast(if (enabled) "已开启无版权自动换源" else "已关闭自动换源")
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (enableAudioFallback) {
+                    Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("VIP 试听自动切完整版", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("网易云仅返回 30 秒试听时，自动切换 B站完整原唱", color = colors.fgSecondary, fontSize = 12.sp)
+                        }
+                        Row(
+                            modifier = Modifier.clip(CircleShape).background(colors.contentActive).padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(true to "开启", false to "关闭").forEach { (enabled, label) ->
+                                val act = fallbackOnTrial == enabled
+                                Text(
+                                    text = label,
+                                    color = if (act) colors.primaryBtnFg else colors.fgSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (act) colors.primaryBtnBg else Color.Transparent)
+                                        .clickable {
+                                            scope.launch { preferences.setFallbackOnTrial(enabled) }
+                                            onToast(if (enabled) "VIP 试听将自动切换完整原唱" else "将保留网易云原试听片段")
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("GitHub Gist 云同步", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            val statusText = when {
+                                !gistConfig.isConfigured -> "同步本地红心歌曲（下架灰歌），换机不丢"
+                                gistConfig.lastSyncAtMs > 0L -> {
+                                    val shortId = gistConfig.gistId.take(8).ifBlank { "自动分配" }
+                                    "已绑定 ($shortId) · 上次同步 ${formatSyncTimestamp(gistConfig.lastSyncAtMs)}"
+                                }
+                                else -> "已配置 Token · 点击右侧立即同步"
+                            }
+                            Text(statusText, color = colors.fgSecondary, fontSize = 12.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (gistConfig.isConfigured) {
+                                Text(
+                                    text = if (syncingGist) "同步中…" else "同步",
+                                    color = colors.primaryBtnFg,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.primaryBtnBg)
+                                        .clickable(enabled = !syncingGist) {
+                                            syncingGist = true
+                                            scope.launch {
+                                                val res = repository.syncWithGist()
+                                                syncingGist = false
+                                                res.onSuccess { s ->
+                                                    onToast("Gist 同步完成：共 ${s.localLikedCount} 首本地红心")
+                                                }.onFailure { err ->
+                                                    onToast("同步失败：${err.message ?: "请检查网络或 Token"}")
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            Text(
+                                text = if (gistConfig.isConfigured) "配置" else "绑定",
+                                color = colors.fg,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.contentActive)
+                                    .clickable { showGistDialog = true }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("通知栏与锁屏播放控制", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text("如锁屏未显示播放卡片，请在系统通知中允许锁屏显示", color = colors.fgSecondary, fontSize = 12.sp)
                     }
@@ -1606,6 +1855,113 @@ fun SettingsScreen(
         }
     }
 
+    if (showGistDialog) {
+        var tokenInput by remember(gistConfig.token) { mutableStateOf(gistConfig.token) }
+        var gistIdInput by remember(gistConfig.gistId) { mutableStateOf(gistConfig.gistId) }
+        AlertDialog(
+            onDismissRequest = { if (!syncingGist) showGistDialog = false },
+            title = { Text("GitHub Gist 云同步", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "在 GitHub → Settings → Developer settings → Personal access tokens (classic) 生成勾选 gist 权限的 Token 填入即可；Gist ID 留空会自动查找或新建私有 Gist。",
+                        color = colors.fgSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("GitHub Token（必填）", color = colors.fg, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.contentActive)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            if (tokenInput.isEmpty()) {
+                                Text("ghp_xxxxxxxxxxxxxxxxxxxx", color = colors.fgMuted, fontSize = 13.sp)
+                            }
+                            BasicTextField(
+                                value = tokenInput,
+                                onValueChange = { tokenInput = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.fg, fontSize = 13.sp),
+                                cursorBrush = SolidColor(colors.fg),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Gist ID（选填，留空自动识别）", color = colors.fg, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.contentActive)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            if (gistIdInput.isEmpty()) {
+                                Text("留空自动查找/新建私有 Gist", color = colors.fgMuted, fontSize = 13.sp)
+                            }
+                            BasicTextField(
+                                value = gistIdInput,
+                                onValueChange = { gistIdInput = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.fg, fontSize = 13.sp),
+                                cursorBrush = SolidColor(colors.fg),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    if (gistConfig.isConfigured) {
+                        Text(
+                            text = "解除绑定（不删除云端 Gist 与本地数据）",
+                            color = colors.accentRose,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !syncingGist) {
+                                    scope.launch {
+                                        preferences.clearGistConfig()
+                                        showGistDialog = false
+                                        onToast("已解除 GitHub Gist 绑定")
+                                    }
+                                }
+                                .padding(vertical = 4.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !syncingGist && tokenInput.trim().isNotEmpty(),
+                    onClick = {
+                        syncingGist = true
+                        scope.launch {
+                            preferences.setGistConfig(tokenInput, gistIdInput)
+                            val res = repository.syncWithGist()
+                            syncingGist = false
+                            res.onSuccess { s ->
+                                showGistDialog = false
+                                onToast("已绑定并同步：共 ${s.localLikedCount} 首本地红心")
+                            }.onFailure { err ->
+                                onToast("同步失败：${err.message ?: "请检查 Token 权限"}")
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (syncingGist) "同步中…" else "保存并同步", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !syncingGist, onClick = { showGistDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     if (showEqualizerSheet) {
         val sheetBg = if (colors.isDark) Color(0xF2141722) else Color(0xF5F5F7FC)
         val sheetCardBg = if (colors.isDark) Color.White.copy(alpha = 0.07f) else colors.fg.copy(alpha = 0.05f)
@@ -1669,4 +2025,9 @@ private fun formatCacheSize(bytes: Long): String {
     } else {
         "${mb.toLong()} MB"
     }
+}
+
+private fun formatSyncTimestamp(tsMs: Long): String {
+    val sdf = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
+    return sdf.format(java.util.Date(tsMs))
 }

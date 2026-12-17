@@ -14,6 +14,8 @@ import com.cloudpulse.music.data.MusicRepository
 import com.cloudpulse.music.data.local.AudioCacheManager
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.AudioSourceProvider
+import com.cloudpulse.music.data.model.FallbackCandidate
 import com.cloudpulse.music.data.model.LyricLine
 import com.cloudpulse.music.data.model.PlayMode
 import com.cloudpulse.music.data.model.PlaybackSnapshot
@@ -71,6 +73,9 @@ data class PlayerUiState(
     val playMode: PlayMode = PlayMode.LOOP,
     val sourceLabel: String = "cloudMusic",
     val isTrial: Boolean = false,
+    val audioProvider: AudioSourceProvider = AudioSourceProvider.NETEASE,
+    val audioSourceLabel: String = "",
+    val matchedSourceTitle: String = "",
     val lyrics: List<LyricLine> = emptyList(),
     val redCountLabel: String = "",
     val commentCountLabel: String = "",
@@ -387,8 +392,17 @@ class PlayerController(
 
         preloadJob = scope.launch {
             val quality = preferences.audioQuality.first()
+            val enableFallback = preferences.enableAudioFallback.first()
+            val fallbackOnTrial = preferences.fallbackOnTrial.first()
             coroutineScope {
-                val urlDeferred = async { repository.resolvePlayableSource(nextTrack, quality) }
+                val urlDeferred = async {
+                    repository.resolvePlayableSource(
+                        track = nextTrack,
+                        quality = quality,
+                        enableFallback = enableFallback,
+                        fallbackOnTrial = fallbackOnTrial
+                    )
+                }
                 val lyricDeferred = async { repository.getLyric(nextTrack.id) }
                 val urlInfo = urlDeferred.await()
                 val lyrics = lyricDeferred.await()
@@ -682,6 +696,42 @@ class PlayerController(
         }
     }
 
+    /** 手动为当前曲目切换到指定的备用音源版本（并清理旧音频缓存以立即生效）。 */
+    fun switchFallbackCandidate(candidate: FallbackCandidate) {
+        val state = _uiState.value
+        val track = state.currentTrack ?: return
+        val idx = state.currentIndex
+        if (idx !in state.queue.indices) return
+        val resumePos = _positionMs.value.coerceAtLeast(0L)
+        scope.launch {
+            val bound = repository.selectFallbackCandidate(track.id, candidate)
+            if (bound == null || bound.url.isNullOrBlank()) {
+                emitToast("该版本音频流解析失败，请尝试其他候选")
+                return@launch
+            }
+            repository.downloadManager.removeTrackAudioCache(track.id)
+            invalidatePreload()
+            loadAndPlayIndex(idx, resumePositionMs = resumePos, forceRefreshSource = true)
+            emitToast("已切换至 B站音源：${candidate.title}")
+        }
+    }
+
+    /** 清除当前曲目的手动/自动备用源绑定，恢复默认音源策略。 */
+    fun resetFallbackSource() {
+        val state = _uiState.value
+        val track = state.currentTrack ?: return
+        val idx = state.currentIndex
+        if (idx !in state.queue.indices) return
+        val resumePos = _positionMs.value.coerceAtLeast(0L)
+        scope.launch {
+            repository.clearFallbackMapping(track.id)
+            repository.downloadManager.removeTrackAudioCache(track.id)
+            invalidatePreload()
+            loadAndPlayIndex(idx, resumePositionMs = resumePos, forceRefreshSource = true)
+            emitToast("已恢复默认音源解析")
+        }
+    }
+
     private fun onTrackEnded() {
         if (_uiState.value.sleepTimer.stopAfterCurrentTrack) {
             _uiState.update { it.copy(sleepTimer = SleepTimerState(), isPlaying = false) }
@@ -726,6 +776,9 @@ class PlayerController(
                     durationMs = track.durationMs,
                     lyrics = emptyList(),
                     isTrial = false,
+                    audioProvider = AudioSourceProvider.NETEASE,
+                    audioSourceLabel = "",
+                    matchedSourceTitle = "",
                     redCountLabel = "",
                     commentCountLabel = ""
                 )
@@ -772,7 +825,15 @@ class PlayerController(
                 }
             }
 
-            val urlInfo = cachedPreload?.urlInfo ?: repository.resolvePlayableSource(track, quality)
+            val enableFallback = preferences.enableAudioFallback.first()
+            val fallbackOnTrial = preferences.fallbackOnTrial.first()
+            val urlInfo = cachedPreload?.urlInfo ?: repository.resolvePlayableSource(
+                track = track,
+                quality = quality,
+                enableFallback = enableFallback,
+                fallbackOnTrial = fallbackOnTrial,
+                forceRefreshFallback = forceRefreshSource
+            )
             val audioUrl = urlInfo.url
             if (audioUrl.isNullOrBlank()) {
                 _uiState.update { it.copy(isBuffering = false, isPlaying = false) }
@@ -808,13 +869,20 @@ class PlayerController(
             val isRemoteAudio = audioUrl.startsWith("http://", ignoreCase = true) ||
                 audioUrl.startsWith("https://", ignoreCase = true)
             val isLikedTrack = repository.likedTrackIds.value.contains(track.id)
+            val cacheSourceTag = if (urlInfo.provider != AudioSourceProvider.NETEASE) {
+                "${urlInfo.provider.name}_${urlInfo.externalId}"
+            } else {
+                ""
+            }
 
             val item = MediaItem.Builder()
                 .setMediaId(track.id.toString())
                 .setUri(audioUrl)
                 .apply {
                     if (isRemoteAudio && isLikedTrack) {
-                        setCustomCacheKey(AudioCacheManager.likedCacheKey(track.id, quality.name))
+                        setCustomCacheKey(
+                            AudioCacheManager.likedCacheKey(track.id, quality.name, cacheSourceTag)
+                        )
                     }
                 }
                 .setMediaMetadata(metadata)
@@ -824,7 +892,14 @@ class PlayerController(
             mc.prepare()
             mc.play()
 
-            _uiState.update { it.copy(isTrial = urlInfo.isTrial) }
+            _uiState.update {
+                it.copy(
+                    isTrial = urlInfo.isTrial,
+                    audioProvider = urlInfo.provider,
+                    audioSourceLabel = urlInfo.sourceLabel,
+                    matchedSourceTitle = urlInfo.matchedTitle
+                )
+            }
             if (urlInfo.isTrial) {
                 emitToast("当前曲目为网易云 VIP 试听片段")
             }

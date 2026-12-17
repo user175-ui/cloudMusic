@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.cloudpulse.music.data.model.Track
 import kotlinx.coroutines.flow.Flow
 
@@ -64,6 +66,41 @@ data class SearchHistoryEntity(
     @PrimaryKey val keyword: String,
     val updatedAt: Long
 )
+
+@Entity(tableName = "fallback_source_mappings")
+data class FallbackMappingEntity(
+    @PrimaryKey val trackId: Long,
+    val provider: String,
+    val externalId: String,
+    val cid: Long,
+    val matchedTitle: String,
+    val matchedAuthor: String,
+    val durationMs: Long,
+    val isManual: Boolean,
+    val updatedAt: Long
+)
+
+@Entity(tableName = "local_liked_tracks")
+data class LocalLikedTrackEntity(
+    @PrimaryKey val trackId: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val coverUrl: String,
+    val durationMs: Long,
+    val fee: Int,
+    val likedAt: Long
+) {
+    fun toTrack() = Track(
+        id = trackId,
+        title = title,
+        artist = artist,
+        album = album,
+        coverUrl = coverUrl,
+        durationMs = durationMs,
+        fee = fee
+    )
+}
 
 @Dao
 interface MusicDao {
@@ -122,6 +159,41 @@ interface MusicDao {
 
     @Query("DELETE FROM search_history")
     suspend fun clearSearchHistory()
+
+    // 备用音源映射（按网易云 trackId 记忆 B站 bvid/cid）
+    @Query("SELECT * FROM fallback_source_mappings ORDER BY updatedAt DESC")
+    suspend fun getAllFallbackMappings(): List<FallbackMappingEntity>
+
+    @Query("SELECT * FROM fallback_source_mappings WHERE trackId = :trackId LIMIT 1")
+    suspend fun getFallbackMapping(trackId: Long): FallbackMappingEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFallbackMapping(entity: FallbackMappingEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFallbackMappings(entities: List<FallbackMappingEntity>)
+
+    @Query("DELETE FROM fallback_source_mappings WHERE trackId = :trackId")
+    suspend fun deleteFallbackMapping(trackId: Long)
+
+    // 本地红心兜底（用于网易云服务端拒收的下架/无版权灰歌）
+    @Query("SELECT * FROM local_liked_tracks ORDER BY likedAt DESC")
+    suspend fun getAllLocalLikedTracks(): List<LocalLikedTrackEntity>
+
+    @Query("SELECT trackId FROM local_liked_tracks")
+    suspend fun getAllLocalLikedIds(): List<Long>
+
+    @Query("SELECT * FROM local_liked_tracks WHERE trackId = :trackId LIMIT 1")
+    suspend fun getLocalLikedTrack(trackId: Long): LocalLikedTrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLocalLikedTrack(entity: LocalLikedTrackEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLocalLikedTracks(entities: List<LocalLikedTrackEntity>)
+
+    @Query("DELETE FROM local_liked_tracks WHERE trackId = :trackId")
+    suspend fun deleteLocalLikedTrack(trackId: Long)
 }
 
 @Database(
@@ -129,19 +201,64 @@ interface MusicDao {
         RecentPlayEntity::class,
         DailyListenStatEntity::class,
         DownloadedTrackEntity::class,
-        SearchHistoryEntity::class
+        SearchHistoryEntity::class,
+        FallbackMappingEntity::class,
+        LocalLikedTrackEntity::class
     ],
-    version = 1,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun musicDao(): MusicDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `fallback_source_mappings` (
+                        `trackId` INTEGER NOT NULL,
+                        `provider` TEXT NOT NULL,
+                        `externalId` TEXT NOT NULL,
+                        `cid` INTEGER NOT NULL,
+                        `matchedTitle` TEXT NOT NULL,
+                        `matchedAuthor` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `isManual` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`trackId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_liked_tracks` (
+                        `trackId` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `album` TEXT NOT NULL,
+                        `coverUrl` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `fee` INTEGER NOT NULL,
+                        `likedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`trackId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "cloudpulse.db"
-        ).fallbackToDestructiveMigration(true).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .fallbackToDestructiveMigration(true)
+            .build()
     }
 }

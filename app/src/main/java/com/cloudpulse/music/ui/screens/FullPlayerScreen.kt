@@ -86,8 +86,10 @@ import coil3.compose.AsyncImage
 import com.cloudpulse.music.data.MusicRepository
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.AudioSourceProvider
 import com.cloudpulse.music.data.model.CommentSortType
 import com.cloudpulse.music.data.model.EqualizerConfig
+import com.cloudpulse.music.data.model.FallbackCandidate
 import com.cloudpulse.music.data.model.FloorCommentPage
 import com.cloudpulse.music.data.model.PlayMode
 import com.cloudpulse.music.data.model.SongComment
@@ -119,7 +121,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-private enum class PlayerSheetModal { NONE, SIMILAR, COMMENTS, QUEUE, QUALITY, EQUALIZER, SLEEP_TIMER, MORE }
+private enum class PlayerSheetModal { NONE, SIMILAR, COMMENTS, QUEUE, QUALITY, EQUALIZER, SLEEP_TIMER, FALLBACK_SOURCE, MORE }
 
 private data class PlayerSurfacePalette(
     val isDark: Boolean,
@@ -672,7 +674,20 @@ private fun UnifiedNeteasePlayerView(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (track.isVipOnly || playerState.isTrial) {
+                            if (playerState.audioProvider == AudioSourceProvider.BILIBILI) {
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = playerState.audioSourceLabel.ifBlank { "B站源" },
+                                    color = palette.accentCyan,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(palette.pillBg)
+                                        .clickable { activeModal = PlayerSheetModal.FALLBACK_SOURCE }
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            } else if (track.isVipOnly || playerState.isTrial) {
                                 Spacer(Modifier.width(7.dp))
                                 Text(
                                     text = if (playerState.isTrial) "试听" else "VIP",
@@ -682,6 +697,7 @@ private fun UnifiedNeteasePlayerView(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(palette.pillBg)
+                                        .clickable { activeModal = PlayerSheetModal.FALLBACK_SOURCE }
                                         .padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
                             }
@@ -895,6 +911,19 @@ private fun UnifiedNeteasePlayerView(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         MoreSheetTile(
+                            label = if (playerState.audioProvider == AudioSourceProvider.BILIBILI) {
+                                "⇄ 切换音源 (当前 B站源)"
+                            } else {
+                                "⇄ 切换音源 / 换版本"
+                            },
+                            palette = palette,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            activeModal = PlayerSheetModal.FALLBACK_SOURCE
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        MoreSheetTile(
                             label = if (equalizerConfig.enabled) {
                                 "🎛 均衡器 (${equalizerConfig.preset.label})"
                             } else {
@@ -956,6 +985,21 @@ private fun UnifiedNeteasePlayerView(
                         scope.launch { preferences.setAudioQuality(q) }
                         playerController.reloadCurrentForQuality(q)
                         playerController.emitToast("已切换为：${q.label}")
+                        activeModal = PlayerSheetModal.NONE
+                    }
+                )
+
+                PlayerSheetModal.FALLBACK_SOURCE -> FallbackSourceSheetContent(
+                    track = track,
+                    playerState = playerState,
+                    repository = repository,
+                    palette = palette,
+                    onSelectCandidate = { candidate ->
+                        playerController.switchFallbackCandidate(candidate)
+                        activeModal = PlayerSheetModal.NONE
+                    },
+                    onResetDefault = {
+                        playerController.resetFallbackSource()
                         activeModal = PlayerSheetModal.NONE
                     }
                 )
@@ -2295,5 +2339,140 @@ private fun PlayerProgressSection(
             )
         }
         Text(formatDurationMs(duration), color = fgColor.copy(alpha = 0.55f), fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun FallbackSourceSheetContent(
+    track: Track,
+    playerState: PlayerUiState,
+    repository: MusicRepository,
+    palette: PlayerSurfacePalette,
+    onSelectCandidate: (FallbackCandidate) -> Unit,
+    onResetDefault: () -> Unit
+) {
+    var isLoading by remember(track.id) { mutableStateOf(true) }
+    var candidates by remember(track.id) { mutableStateOf<List<FallbackCandidate>>(emptyList()) }
+    var savedExternalId by remember(track.id) { mutableStateOf("") }
+
+    LaunchedEffect(track.id) {
+        isLoading = true
+        val saved = repository.getSavedFallbackMapping(track.id)
+        savedExternalId = saved?.externalId.orEmpty()
+        candidates = repository.searchFallbackCandidates(track)
+        isLoading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 520.dp)
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("切换音源 / 选择版本", color = palette.fg, fontSize = 16.5.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (playerState.audioProvider == AudioSourceProvider.BILIBILI && playerState.matchedSourceTitle.isNotBlank()) {
+                        "当前：B站源 · ${playerState.matchedSourceTitle}"
+                    } else {
+                        "目标：${track.title} - ${track.artist}"
+                    },
+                    color = palette.fgSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (savedExternalId.isNotBlank() || playerState.audioProvider == AudioSourceProvider.BILIBILI) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "恢复默认",
+                    color = palette.fg,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.pillBg)
+                        .clickable(onClick = onResetDefault)
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        when {
+            isLoading -> {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(180.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = palette.fg, strokeWidth = 2.dp)
+                }
+            }
+            candidates.isEmpty() -> {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("未在 B站检索到匹配音频，请稍后重试", color = palette.fgSecondary, fontSize = 13.sp)
+                }
+            }
+            else -> {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(candidates, key = { it.externalId }) { item ->
+                        val isCurrent = savedExternalId.isNotBlank() && savedExternalId == item.externalId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isCurrent) palette.pillBg.copy(alpha = 0.9f) else palette.sheetCardBg)
+                                .clickable { onSelectCandidate(item) }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    color = if (isCurrent) palette.accentCyan else palette.fg,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                val durationText = if (item.durationMs > 0L) formatDurationMs(item.durationMs) else "--:--"
+                                val scoreHint = when {
+                                    item.matchScore >= 80 -> "高度匹配原唱"
+                                    item.matchScore >= 55 -> "推荐原唱"
+                                    item.matchScore >= 20 -> "可能版本差异"
+                                    else -> "翻唱/衍生版"
+                                }
+                                Text(
+                                    text = "UP：${item.author.ifBlank { "未知" }} · $durationText · $scoreHint",
+                                    color = palette.fgSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isCurrent) {
+                                Spacer(Modifier.width(8.dp))
+                                Text("当前", color = palette.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.cloudpulse.music.data.api
 
+import com.cloudpulse.music.data.fallback.OriginalTrackMatcher
 import com.cloudpulse.music.data.model.AlbumDetail
 import com.cloudpulse.music.data.model.AlbumSummary
 import com.cloudpulse.music.data.model.ArtistBrief
@@ -22,6 +23,8 @@ import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.data.model.TrackUrlInfo
 import com.cloudpulse.music.data.model.UserProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -458,17 +461,22 @@ class NeteaseApiClient(
         return ids.mapNotNull { it.jsonPrimitive.longOrNull }.toSet()
     }
 
-    suspend fun likeTrack(trackId: Long, like: Boolean): Boolean {
-        val obj = postWeApi(
-            "/weapi/radio/like",
-            buildJsonObject {
-                put("alg", "itembased")
-                put("trackId", trackId)
-                put("like", like)
-                put("time", 3)
-            }
-        )
-        return obj?.int("code") == 200
+    suspend fun likeTrack(trackId: Long, like: Boolean): Result<Unit> {
+        val payload = buildJsonObject {
+            put("alg", "itembased")
+            put("trackId", trackId)
+            put("like", like)
+            put("time", 3)
+        }
+        val weResp = postWeApi("/weapi/radio/like", payload)
+        if (weResp?.int("code") == 200) return Result.success(Unit)
+        val eResp = postEApi("/api/radio/like", payload)
+        if (eResp?.int("code") == 200) return Result.success(Unit)
+
+        val errObj = eResp ?: weResp
+        val code = errObj?.int("code", -1) ?: -1
+        val msg = errObj?.str("message") ?: errObj?.str("msg") ?: "radio/like 失败($code)"
+        return Result.failure(IllegalStateException(msg))
     }
 
     /**
@@ -518,10 +526,12 @@ class NeteaseApiClient(
             put("op", if (add) "add" else "del")
             put("pid", playlistId)
             put("trackIds", "[$trackId]")
+            put("tracks", "[$trackId]")
             put("imme", "true")
         }
         val weResp = postWeApi("/weapi/playlist/manipulate/tracks", payload)
-        val obj = if (weResp != null && weResp.int("code") == 200) {
+        val weCode = (weResp?.get("body") as? JsonObject)?.int("code", weResp.int("code", -1)) ?: weResp?.int("code", -1) ?: -1
+        val obj = if (weCode == 200 || weCode == 502) {
             weResp
         } else {
             postEApi("/api/playlist/manipulate/tracks", payload) ?: weResp
@@ -1046,9 +1056,50 @@ class NeteaseApiClient(
         }
     }
 
-    suspend fun searchSongs(keyword: String, limit: Int = 30): List<Track> {
+    /**
+     * 双接口并发搜歌：
+     * 1. /weapi/cloudsearch/get/web（新接口，元数据全但会屏蔽大量无版权原唱）
+     * 2. /weapi/search/get（旧接口，保留被隐藏的无版权原唱灰歌条目）
+     * 合并去重后对旧接口捞出的灰歌批量补全高清封面，并按原唱优先重排置顶。
+     */
+    suspend fun searchSongs(keyword: String, limit: Int = 30): List<Track> = coroutineScope {
+        val cloudDeferred = async { searchSongsByPath("/weapi/cloudsearch/get/web", keyword, limit) }
+        val legacyDeferred = async { searchSongsByPath("/weapi/search/get", keyword, limit) }
+        val cloudTracks = cloudDeferred.await()
+        val legacyTracks = legacyDeferred.await()
+
+        if (cloudTracks.isEmpty() && legacyTracks.isEmpty()) return@coroutineScope emptyList()
+
+        val cloudIds = cloudTracks.mapTo(HashSet()) { it.id }
+        val needDetailIds = legacyTracks
+            .filter { it.id !in cloudIds || it.coverUrl.isBlank() }
+            .map { it.id }
+            .distinct()
+            .take(40)
+        val enrichedMap = if (needDetailIds.isNotEmpty()) {
+            runCatching { getSongsDetail(needDetailIds) }
+                .getOrDefault(emptyList())
+                .associateBy { it.id }
+        } else {
+            emptyMap()
+        }
+
+        val merged = LinkedHashMap<Long, Track>(cloudTracks.size + legacyTracks.size)
+        cloudTracks.forEach { t ->
+            merged[t.id] = if (t.coverUrl.isBlank()) enrichedMap[t.id] ?: t else t
+        }
+        legacyTracks.forEach { t ->
+            if (!merged.containsKey(t.id)) {
+                merged[t.id] = enrichedMap[t.id] ?: t
+            }
+        }
+
+        OriginalTrackMatcher.rankSearchResults(keyword, merged.values.toList())
+    }
+
+    private suspend fun searchSongsByPath(path: String, keyword: String, limit: Int): List<Track> {
         val obj = postWeApi(
-            "/weapi/cloudsearch/get/web",
+            path,
             buildJsonObject {
                 put("s", keyword)
                 put("type", 1)
@@ -1122,10 +1173,10 @@ class NeteaseApiClient(
         )
     }
 
-    suspend fun getArtistSongs(
+    suspend fun getArtistSongsRaw(
         artistId: Long,
         offset: Int = 0,
-        limit: Int = 50
+        limit: Int = 100
     ): Pair<List<Track>, Boolean> {
         val obj = postWeApi(
             "/weapi/v1/artist/songs",
@@ -1141,6 +1192,15 @@ class NeteaseApiClient(
         val songsArr = obj["songs"] as? JsonArray ?: return emptyList<Track>() to false
         val parsed = songsArr.mapNotNull { (it as? JsonObject)?.let(::parseTrack) }
         val more = obj.bool("more")
+        return parsed to more
+    }
+
+    suspend fun getArtistSongs(
+        artistId: Long,
+        offset: Int = 0,
+        limit: Int = 50
+    ): Pair<List<Track>, Boolean> {
+        val (parsed, more) = getArtistSongsRaw(artistId, offset, limit)
         if (parsed.isEmpty()) return emptyList<Track>() to more
         // 部分歌手全部歌曲接口返回的曲目缺少封面，若发现缺封面则按 ID 批量补全详情
         val needHydrate = parsed.any { it.coverUrl.isBlank() }
@@ -1292,9 +1352,9 @@ class NeteaseApiClient(
     private fun executeJson(request: Request): JsonObject? {
         return try {
             httpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return null
                 val raw = resp.body?.string() ?: return null
-                json.parseToJsonElement(raw).jsonObject
+                val parsed = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                if (resp.isSuccessful) parsed else parsed
             }
         } catch (_: IOException) {
             null

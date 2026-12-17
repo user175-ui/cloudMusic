@@ -81,12 +81,34 @@ data class Track(
     val isVipOnly: Boolean get() = fee == 1 || fee == 4
 }
 
+enum class AudioSourceProvider(val shortLabel: String) {
+    NETEASE("网易云"),
+    LOCAL("本地"),
+    BILIBILI("B站源")
+}
+
+@Immutable
+data class FallbackCandidate(
+    val provider: AudioSourceProvider,
+    val externalId: String,
+    val cid: Long = 0L,
+    val title: String,
+    val author: String,
+    val durationMs: Long,
+    val playCount: Long = 0L,
+    val matchScore: Int = 0
+)
+
 @Immutable
 data class TrackUrlInfo(
     val url: String?,
     val isTrial: Boolean,
     val br: Int,
-    val level: String
+    val level: String,
+    val provider: AudioSourceProvider = AudioSourceProvider.NETEASE,
+    val sourceLabel: String = "",
+    val matchedTitle: String = "",
+    val externalId: String = ""
 )
 
 @Immutable
