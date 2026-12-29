@@ -346,8 +346,28 @@ class PlayerController(
                 )
             }
             val cachedLyrics = repository.getLyric(track.id)
-            if (_uiState.value.currentTrack?.id == track.id && cachedLyrics.isNotEmpty()) {
-                _uiState.update { it.copy(lyrics = cachedLyrics) }
+            val savedFallback = repository.getSavedFallbackMapping(track)
+            if (_uiState.value.currentTrack?.id == track.id) {
+                _uiState.update { state ->
+                    state.copy(
+                        lyrics = if (cachedLyrics.isNotEmpty()) cachedLyrics else state.lyrics,
+                        audioProvider = if (savedFallback?.provider == AudioSourceProvider.BILIBILI.name) {
+                            AudioSourceProvider.BILIBILI
+                        } else {
+                            state.audioProvider
+                        },
+                        audioSourceLabel = if (savedFallback?.provider == AudioSourceProvider.BILIBILI.name) {
+                            AudioSourceProvider.BILIBILI.shortLabel
+                        } else {
+                            state.audioSourceLabel
+                        },
+                        matchedSourceTitle = if (savedFallback?.provider == AudioSourceProvider.BILIBILI.name) {
+                            savedFallback.matchedTitle
+                        } else {
+                            state.matchedSourceTitle
+                        }
+                    )
+                }
             }
         }
     }
@@ -696,23 +716,70 @@ class PlayerController(
         }
     }
 
-    /** 手动为当前曲目切换到指定的备用音源版本（并清理旧音频缓存以立即生效）。 */
+    /** 手动为当前曲目切换到指定的备用音源版本（直接复用刚解析出的流并清理旧缓存）。 */
     fun switchFallbackCandidate(candidate: FallbackCandidate) {
         val state = _uiState.value
         val track = state.currentTrack ?: return
-        val idx = state.currentIndex
-        if (idx !in state.queue.indices) return
+        if (state.currentIndex !in state.queue.indices) return
         val resumePos = _positionMs.value.coerceAtLeast(0L)
         scope.launch {
-            val bound = repository.selectFallbackCandidate(track.id, candidate)
+            val bound = repository.selectFallbackCandidate(track, candidate)
             if (bound == null || bound.url.isNullOrBlank()) {
                 emitToast("该版本音频流解析失败，请尝试其他候选")
                 return@launch
             }
             repository.downloadManager.removeTrackAudioCache(track.id)
             invalidatePreload()
-            loadAndPlayIndex(idx, resumePositionMs = resumePos, forceRefreshSource = true)
-            emitToast("已切换至 B站音源：${candidate.title}")
+            val latest = _uiState.value
+            if (latest.currentTrack?.id != track.id || latest.currentIndex !in latest.queue.indices) {
+                emitToast("已记住 B站音源：${candidate.title}")
+                return@launch
+            }
+            val safeResumePos = if (candidate.durationMs > 0L && resumePos >= candidate.durationMs - 2_000L) {
+                0L
+            } else {
+                resumePos
+            }
+            loadAndPlayIndex(
+                index = latest.currentIndex,
+                resumePositionMs = safeResumePos,
+                forceRefreshSource = false,
+                preResolvedUrlInfo = bound
+            )
+            emitToast("已切换并记住 B站音源：${candidate.title}")
+        }
+    }
+
+    /** 屏蔽不想要的 B站音源；若屏蔽的是当前正在播的音源则自动切换到其他候选。 */
+    fun blockFallbackCandidate(candidate: FallbackCandidate, isActiveSource: Boolean) {
+        val state = _uiState.value
+        val track = state.currentTrack ?: return
+        scope.launch {
+            val clearedMapping = repository.blockFallbackCandidate(track, candidate)
+            if (isActiveSource || clearedMapping) {
+                repository.downloadManager.removeTrackAudioCache(track.id)
+                invalidatePreload()
+                val latest = _uiState.value
+                if (latest.currentTrack?.id == track.id && latest.currentIndex in latest.queue.indices) {
+                    emitToast("已屏蔽该 B站音源，正在切换其他版本")
+                    loadAndPlayIndex(
+                        index = latest.currentIndex,
+                        resumePositionMs = 0L,
+                        forceRefreshSource = true
+                    )
+                    return@launch
+                }
+            }
+            emitToast("已屏蔽 B站音源：${candidate.title}")
+        }
+    }
+
+    /** 解除已屏蔽的 B站音源。 */
+    fun unblockFallbackSource(externalId: String, title: String = "") {
+        scope.launch {
+            repository.unblockFallbackSource(externalId)
+            val label = title.ifBlank { externalId }
+            emitToast("已恢复 B站音源：$label")
         }
     }
 
@@ -752,7 +819,8 @@ class PlayerController(
         resumePositionMs: Long = 0L,
         qualityOverride: AudioQuality? = null,
         fromAutoSkip: Boolean = false,
-        forceRefreshSource: Boolean = false
+        forceRefreshSource: Boolean = false,
+        preResolvedUrlInfo: TrackUrlInfo? = null
     ) {
         val track = _uiState.value.queue.getOrNull(index) ?: return
         pendingRestoreLoad = false
@@ -827,7 +895,7 @@ class PlayerController(
 
             val enableFallback = preferences.enableAudioFallback.first()
             val fallbackOnTrial = preferences.fallbackOnTrial.first()
-            val urlInfo = cachedPreload?.urlInfo ?: repository.resolvePlayableSource(
+            val urlInfo = preResolvedUrlInfo ?: cachedPreload?.urlInfo ?: repository.resolvePlayableSource(
                 track = track,
                 quality = quality,
                 enableFallback = enableFallback,

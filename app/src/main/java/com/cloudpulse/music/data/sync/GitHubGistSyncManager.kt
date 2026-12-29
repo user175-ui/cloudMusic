@@ -1,5 +1,7 @@
 package com.cloudpulse.music.data.sync
 
+import com.cloudpulse.music.data.local.BlockedFallbackSourceEntity
+import com.cloudpulse.music.data.local.FallbackMappingEntity
 import com.cloudpulse.music.data.local.LocalLikedTrackEntity
 import com.cloudpulse.music.data.local.MusicDao
 import com.cloudpulse.music.data.local.UserPreferences
@@ -59,22 +61,100 @@ data class SyncedLocalLikedTrack(
 }
 
 @Serializable
+data class SyncedFallbackMapping(
+    val trackId: Long,
+    val provider: String = "BILIBILI",
+    val externalId: String,
+    val cid: Long = 0L,
+    val matchedTitle: String = "",
+    val matchedAuthor: String = "",
+    val durationMs: Long = 0L,
+    val isManual: Boolean = true,
+    val updatedAt: Long = 0L,
+    val trackSignature: String = ""
+) {
+    fun toEntity() = FallbackMappingEntity(
+        trackId = trackId,
+        provider = provider,
+        externalId = externalId,
+        cid = cid,
+        matchedTitle = matchedTitle,
+        matchedAuthor = matchedAuthor,
+        durationMs = durationMs,
+        isManual = isManual,
+        updatedAt = updatedAt,
+        trackSignature = trackSignature
+    )
+
+    companion object {
+        fun fromEntity(e: FallbackMappingEntity) = SyncedFallbackMapping(
+            trackId = e.trackId,
+            provider = e.provider,
+            externalId = e.externalId,
+            cid = e.cid,
+            matchedTitle = e.matchedTitle,
+            matchedAuthor = e.matchedAuthor,
+            durationMs = e.durationMs,
+            isManual = e.isManual,
+            updatedAt = e.updatedAt,
+            trackSignature = e.trackSignature
+        )
+    }
+}
+
+@Serializable
+data class SyncedBlockedFallbackSource(
+    val externalId: String,
+    val trackId: Long = 0L,
+    val trackSignature: String = "",
+    val title: String = "",
+    val author: String = "",
+    val blockedAt: Long = 0L
+) {
+    fun toEntity() = BlockedFallbackSourceEntity(
+        externalId = externalId,
+        trackId = trackId,
+        trackSignature = trackSignature,
+        title = title,
+        author = author,
+        blockedAt = blockedAt
+    )
+
+    companion object {
+        fun fromEntity(e: BlockedFallbackSourceEntity) = SyncedBlockedFallbackSource(
+            externalId = e.externalId,
+            trackId = e.trackId,
+            trackSignature = e.trackSignature,
+            title = e.title,
+            author = e.author,
+            blockedAt = e.blockedAt
+        )
+    }
+}
+
+@Serializable
 data class GistSyncPayload(
-    val version: Int = 1,
+    val version: Int = 2,
     val updatedAt: Long = 0L,
     val localLikedTracks: List<SyncedLocalLikedTrack> = emptyList(),
-    val deletedLocalLikedIds: Map<Long, Long> = emptyMap()
+    val deletedLocalLikedIds: Map<Long, Long> = emptyMap(),
+    val fallbackMappings: List<SyncedFallbackMapping> = emptyList(),
+    val deletedFallbackTrackIds: Map<Long, Long> = emptyMap(),
+    val blockedFallbackSources: List<SyncedBlockedFallbackSource> = emptyList(),
+    val deletedBlockedExternalIds: Map<String, Long> = emptyMap()
 )
 
 data class GistSyncSummary(
     val gistId: String,
     val localLikedCount: Int,
-    val syncedAtMs: Long
+    val syncedAtMs: Long,
+    val fallbackMappingCount: Int = 0,
+    val blockedSourceCount: Int = 0
 )
 
 /**
  * GitHub Gist 私有云同步管理器：
- * 负责将本机「本地红心（下架灰歌）」无损双向同步到用户自己的私有 Gist。
+ * 负责将本机「本地红心（下架灰歌）」「手动 B站换源映射」与「已屏蔽 B站音源」无损双向同步到私有 Gist。
  */
 class GitHubGistSyncManager(
     private val httpClient: OkHttpClient,
@@ -85,7 +165,7 @@ class GitHubGistSyncManager(
 
     companion object {
         const val SYNC_FILE_NAME = "cloudmusic_sync.json"
-        private const val GIST_DESCRIPTION = "cloudMusic 私有同步备份（本地红心歌曲）"
+        private const val GIST_DESCRIPTION = "cloudMusic 私有同步备份（本地红心、B站换源与屏蔽记录）"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val json = Json {
             ignoreUnknownKeys = true
@@ -134,11 +214,83 @@ class GitHubGistSyncManager(
             }
             finalLikes.sortByDescending { it.likedAt }
 
+            // 2. 已屏蔽 B站音源合并（墓碑晚于屏蔽时间则解除，否则取较新记录）
+            val mergedDeletedBlocked = LinkedHashMap<String, Long>()
+            (local.deletedBlockedExternalIds.keys + remote.deletedBlockedExternalIds.keys).forEach { id ->
+                val lTs = local.deletedBlockedExternalIds[id] ?: 0L
+                val rTs = remote.deletedBlockedExternalIds[id] ?: 0L
+                mergedDeletedBlocked[id] = maxOf(lTs, rTs)
+            }
+
+            val mergedBlockedMap = LinkedHashMap<String, SyncedBlockedFallbackSource>()
+            (local.blockedFallbackSources + remote.blockedFallbackSources).forEach { item ->
+                if (item.externalId.isBlank()) return@forEach
+                val existing = mergedBlockedMap[item.externalId]
+                if (existing == null || item.blockedAt >= existing.blockedAt) {
+                    mergedBlockedMap[item.externalId] = item
+                }
+            }
+
+            val finalBlocked = mutableListOf<SyncedBlockedFallbackSource>()
+            mergedBlockedMap.values.forEach { item ->
+                val delTs = mergedDeletedBlocked[item.externalId]
+                if (delTs != null && delTs > item.blockedAt) {
+                    // 已解除屏蔽
+                } else {
+                    if (delTs != null && item.blockedAt >= delTs) {
+                        mergedDeletedBlocked.remove(item.externalId)
+                    }
+                    finalBlocked.add(item)
+                }
+            }
+            finalBlocked.sortByDescending { it.blockedAt }
+            val activeBlockedIds = finalBlocked.mapTo(HashSet()) { it.externalId }
+
+            // 3. B站手动换源映射合并（墓碑晚于更新时间则清除；优先保留手动绑定，同级按 updatedAt 取较新）
+            val mergedDeletedFallbacks = LinkedHashMap<Long, Long>()
+            (local.deletedFallbackTrackIds.keys + remote.deletedFallbackTrackIds.keys).forEach { id ->
+                val lTs = local.deletedFallbackTrackIds[id] ?: 0L
+                val rTs = remote.deletedFallbackTrackIds[id] ?: 0L
+                mergedDeletedFallbacks[id] = maxOf(lTs, rTs)
+            }
+
+            val mergedFallbacksMap = LinkedHashMap<Long, SyncedFallbackMapping>()
+            (local.fallbackMappings + remote.fallbackMappings).forEach { item ->
+                if (item.externalId.isBlank()) return@forEach
+                val existing = mergedFallbacksMap[item.trackId]
+                val shouldReplace = when {
+                    existing == null -> true
+                    item.isManual != existing.isManual -> item.isManual
+                    else -> item.updatedAt >= existing.updatedAt
+                }
+                if (shouldReplace) {
+                    mergedFallbacksMap[item.trackId] = item
+                }
+            }
+
+            val finalFallbacks = mutableListOf<SyncedFallbackMapping>()
+            mergedFallbacksMap.values.forEach { item ->
+                val delTs = mergedDeletedFallbacks[item.trackId]
+                if (item.externalId in activeBlockedIds || (delTs != null && delTs > item.updatedAt)) {
+                    // 已被清除或目标视频已被屏蔽
+                } else {
+                    if (delTs != null && item.updatedAt >= delTs) {
+                        mergedDeletedFallbacks.remove(item.trackId)
+                    }
+                    finalFallbacks.add(item)
+                }
+            }
+            finalFallbacks.sortByDescending { it.updatedAt }
+
             return GistSyncPayload(
-                version = 1,
+                version = 2,
                 updatedAt = nowMs,
                 localLikedTracks = finalLikes,
-                deletedLocalLikedIds = mergedDeleted
+                deletedLocalLikedIds = mergedDeleted,
+                fallbackMappings = finalFallbacks,
+                deletedFallbackTrackIds = mergedDeletedFallbacks,
+                blockedFallbackSources = finalBlocked,
+                deletedBlockedExternalIds = mergedDeletedBlocked
             )
         }
     }
@@ -177,7 +329,9 @@ class GitHubGistSyncManager(
                     GistSyncSummary(
                         gistId = newGistId,
                         localLikedCount = localPayload.localLikedTracks.size,
-                        syncedAtMs = now
+                        syncedAtMs = now,
+                        fallbackMappingCount = localPayload.fallbackMappings.size,
+                        blockedSourceCount = localPayload.blockedFallbackSources.size
                     )
                 )
             }
@@ -201,7 +355,9 @@ class GitHubGistSyncManager(
                 GistSyncSummary(
                     gistId = gistId,
                     localLikedCount = merged.localLikedTracks.size,
-                    syncedAtMs = now
+                    syncedAtMs = now,
+                    fallbackMappingCount = merged.fallbackMappings.size,
+                    blockedSourceCount = merged.blockedFallbackSources.size
                 )
             )
         }
@@ -210,11 +366,22 @@ class GitHubGistSyncManager(
     private suspend fun readLocalPayload(): GistSyncPayload {
         val localLikes = dao.getAllLocalLikedTracks().map { SyncedLocalLikedTrack.fromEntity(it) }
         val deletedLikes = preferences.gistDeletedLocalLikes.first()
+        val manualFallbacks = dao.getAllFallbackMappings()
+            .filter { it.isManual }
+            .map { SyncedFallbackMapping.fromEntity(it) }
+        val deletedFallbacks = preferences.gistDeletedFallbacks.first()
+        val blockedSources = dao.getAllBlockedFallbackSources()
+            .map { SyncedBlockedFallbackSource.fromEntity(it) }
+        val deletedBlocked = preferences.gistDeletedBlockedSources.first()
         return GistSyncPayload(
-            version = 1,
+            version = 2,
             updatedAt = System.currentTimeMillis(),
             localLikedTracks = localLikes,
-            deletedLocalLikedIds = deletedLikes
+            deletedLocalLikedIds = deletedLikes,
+            fallbackMappings = manualFallbacks,
+            deletedFallbackTrackIds = deletedFallbacks,
+            blockedFallbackSources = blockedSources,
+            deletedBlockedExternalIds = deletedBlocked
         )
     }
 
@@ -227,6 +394,30 @@ class GitHubGistSyncManager(
             dao.upsertLocalLikedTracks(merged.localLikedTracks.map { it.toEntity() })
         }
         preferences.replaceDeletedLocalLikes(merged.deletedLocalLikedIds)
+
+        // 同步已屏蔽 B站音源
+        val existingBlockedIds = dao.getAllBlockedExternalIds().toSet()
+        val finalBlockedIds = merged.blockedFallbackSources.mapTo(HashSet()) { it.externalId }
+        (existingBlockedIds - finalBlockedIds).forEach { dao.deleteBlockedFallbackSource(it) }
+        if (merged.blockedFallbackSources.isNotEmpty()) {
+            dao.upsertBlockedFallbackSources(merged.blockedFallbackSources.map { it.toEntity() })
+        }
+        preferences.replaceDeletedBlockedSources(merged.deletedBlockedExternalIds)
+
+        // 同步手动 B站换源映射（仅清理已删除的手动绑定与命中屏蔽列表的旧映射）
+        val existingMappings = dao.getAllFallbackMappings()
+        val finalManualIds = merged.fallbackMappings.mapTo(HashSet()) { it.trackId }
+        existingMappings.forEach { mapping ->
+            val removedManual = mapping.isManual && mapping.trackId !in finalManualIds
+            val hitBlocked = mapping.externalId in finalBlockedIds
+            if (removedManual || hitBlocked) {
+                dao.deleteFallbackMapping(mapping.trackId)
+            }
+        }
+        if (merged.fallbackMappings.isNotEmpty()) {
+            dao.upsertFallbackMappings(merged.fallbackMappings.map { it.toEntity() })
+        }
+        preferences.replaceDeletedFallbacks(merged.deletedFallbackTrackIds)
     }
 
     private fun findExistingSyncGist(token: String): Result<String?> {

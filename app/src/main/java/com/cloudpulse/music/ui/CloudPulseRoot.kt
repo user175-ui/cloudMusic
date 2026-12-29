@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,13 +36,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Person
@@ -54,6 +58,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -100,13 +105,19 @@ import com.cloudpulse.music.data.local.GlassThemeMode
 import com.cloudpulse.music.data.model.AlbumSummary
 import com.cloudpulse.music.data.model.ArtistBrief
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.CustomBackgroundConfig
+import com.cloudpulse.music.data.model.CustomBackgroundItem
+import com.cloudpulse.music.data.model.CustomImpulseItem
 import com.cloudpulse.music.data.model.EqualizerConfig
 import com.cloudpulse.music.data.model.Playlist
+import com.cloudpulse.music.data.model.SoundEffectConfig
 import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.player.HeartSubMode
+import com.cloudpulse.music.ui.components.AppBackgroundLayer
 import com.cloudpulse.music.ui.components.BottomTabBar
-import com.cloudpulse.music.ui.components.FluidMeshBackground
+import com.cloudpulse.music.ui.components.CustomBackgroundPositionOverlay
 import com.cloudpulse.music.ui.components.LiquidMiniPlayerBar
+import com.cloudpulse.music.ui.components.LiquidNavigationRail
 import com.cloudpulse.music.ui.components.MainTab
 import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.screens.AlbumDetailScreen
@@ -123,7 +134,9 @@ import com.cloudpulse.music.ui.screens.RecentPlaysScreen
 import com.cloudpulse.music.ui.screens.SearchScreen
 import com.cloudpulse.music.ui.screens.SettingsScreen
 import com.cloudpulse.music.ui.theme.CloudPulseTheme
+import com.cloudpulse.music.ui.theme.LocalAdaptiveLayout
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
+import com.cloudpulse.music.ui.theme.computeAdaptiveLayout
 import com.cloudpulse.music.ui.theme.rememberCoverFluidColors
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -151,6 +164,14 @@ fun CloudPulseRoot(container: AppContainer) {
     val audioQuality by preferences.audioQuality.collectAsState(initial = AudioQuality.LOSSLESS)
     val showTranslation by preferences.showLyricTranslation.collectAsState(initial = true)
     val equalizerConfig by preferences.equalizerConfig.collectAsState(initial = EqualizerConfig())
+    val soundEffectConfig by preferences.soundEffectConfig.collectAsState(initial = SoundEffectConfig())
+    val customImpulses by preferences.customImpulses.collectAsState(initial = emptyList())
+    val customBackgroundConfig by preferences.customBackgroundConfig.collectAsState(initial = CustomBackgroundConfig())
+    val customBackgrounds by preferences.customBackgrounds.collectAsState(initial = emptyList())
+    var previewBackgroundConfig by remember { mutableStateOf<CustomBackgroundConfig?>(null) }
+    var positioningBackgroundItem by remember { mutableStateOf<CustomBackgroundItem?>(null) }
+    var reopenBackgroundSheetNonce by remember { mutableIntStateOf(0) }
+    val effectiveBackgroundConfig = previewBackgroundConfig ?: customBackgroundConfig
     val playerState by playerController.uiState.collectAsState()
     val userProfile by repository.userProfile.collectAsState()
     val userPlaylists by repository.userPlaylists.collectAsState()
@@ -364,6 +385,14 @@ fun CloudPulseRoot(container: AppContainer) {
         )
         val navBarBottomPx = WindowInsets.navigationBars.getBottom(LocalDensity.current).toFloat()
 
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val adaptive = remember(maxWidth, maxHeight) {
+                computeAdaptiveLayout(maxWidth.value, maxHeight.value)
+            }
+            val railOffset = adaptive.railWidth
+            val useRail = adaptive.useNavigationRail
+
+            CompositionLocalProvider(LocalAdaptiveLayout provides adaptive) {
         Box(modifier = Modifier.fillMaxSize()) {
             // 底层背景 + 主页面内容注册为外层悬浮控件的 Liquid Glass 采样源
             Box(
@@ -377,19 +406,26 @@ fun CloudPulseRoot(container: AppContainer) {
                         .layerBackdrop(bgBackdrop)
                         .fillMaxSize()
                 ) {
-                    FluidMeshBackground(
+                    val mainForceFluid = effectiveBackgroundConfig.keepFluidOnPlayer &&
+                        displayedTab == MainTab.HEART &&
+                        subRouteStack.isEmpty()
+                    AppBackgroundLayer(
                         fluidColorsProvider = { fluidColorsState.value },
-                        scrimColor = colors.scrim,
-                        baseBackground = colors.background,
-                        blobAlpha = if (colors.isDark) 0.72f else 0.72f
+                        config = effectiveBackgroundConfig,
+                        items = customBackgrounds,
+                        store = container.customBackgroundStore,
+                        forceFluid = mainForceFluid,
+                        isActive = !fullPlayerOpen && positioningBackgroundItem == null && subOverlayProgress < 0.98f,
+                        blobAlpha = 0.72f
                     )
                 }
 
                 // 底层四主 Tab 常驻缓存 + 就绪后淡入淡出：
-                // 首次进入在圆圈加载遮蔽下幕后完成挂载与首帧布局，加载完毕再整体平滑淡入
+                // 大屏模式下自动让出左侧导航栏空间，手机端 0dp 偏移保持原样
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .padding(start = railOffset)
                         .graphicsLayer {
                             translationX = -size.width * 0.16f * subOverlayProgress
                             val scale = 1f - 0.03f * subOverlayProgress
@@ -398,6 +434,7 @@ fun CloudPulseRoot(container: AppContainer) {
                         }
                         .bottomNavFadeMask(
                             navBarBottomPx = navBarBottomPx,
+                            enabled = { !useRail },
                             fadeHeightDp = { if (displayedTab == MainTab.HEART) 16f else 58f }
                         )
                 ) {
@@ -436,6 +473,8 @@ fun CloudPulseRoot(container: AppContainer) {
                                         audioQuality = audioQuality,
                                         showTranslation = showTranslation,
                                         equalizerConfig = equalizerConfig,
+                                        soundEffectConfig = soundEffectConfig,
+                                        customImpulses = customImpulses,
                                         likedIds = likedIds,
                                         downloadedIds = downloadedIds,
                                         downloadingIds = downloadingIds,
@@ -443,6 +482,8 @@ fun CloudPulseRoot(container: AppContainer) {
                                         preferences = preferences,
                                         playerController = playerController,
                                         equalizerProcessor = container.equalizerProcessor,
+                                        soundEffectProcessor = container.soundEffectProcessor,
+                                        impulseResponseStore = container.impulseResponseStore,
                                         isVisible = isCurrentDisplayed && subRouteStack.isEmpty() && !fullPlayerOpen,
                                         onToggleLike = { trackId ->
                                             val targetTrack = playerState.currentTrack?.takeIf { it.id == trackId }
@@ -557,7 +598,9 @@ fun CloudPulseRoot(container: AppContainer) {
                     visible = !tabReady && subRouteStack.isEmpty(),
                     enter = fadeIn(animationSpec = tween(durationMillis = 150)),
                     exit = fadeOut(animationSpec = tween(durationMillis = 180)),
-                    modifier = Modifier.align(Alignment.Center)
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(start = railOffset)
                 ) {
                     CircularProgressIndicator(
                         color = colors.fg.copy(alpha = 0.78f),
@@ -572,6 +615,7 @@ fun CloudPulseRoot(container: AppContainer) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .padding(start = railOffset)
                             .background(
                                 Color.Black.copy(
                                     alpha = (if (colors.isDark) 0.36f else 0.14f) * subOverlayProgress
@@ -581,7 +625,7 @@ fun CloudPulseRoot(container: AppContainer) {
                 }
 
                 // 二级页面回退栈层（歌单详情、歌手主页、专辑详情、听歌排行、离线下载、设置）：
-                // 进入时从右侧滑入，返回时向右滑出；支持多级栈逐级返回
+                // 进入时从右侧滑入，返回时向右滑出；大屏下位于侧边导航栏右侧，随时可切回一级模块
                 AnimatedVisibility(
                     visible = subRouteStack.isNotEmpty(),
                     enter = slideInHorizontally(
@@ -592,7 +636,9 @@ fun CloudPulseRoot(container: AppContainer) {
                         animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
                         targetOffsetX = { fullWidth -> fullWidth }
                     ) + fadeOut(animationSpec = tween(durationMillis = 200)),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = railOffset)
                 ) {
                     val currentSub = displayedSubRoute
                     if (currentSub != null) {
@@ -605,16 +651,19 @@ fun CloudPulseRoot(container: AppContainer) {
                                     onClick = {}
                                 )
                         ) {
-                            // 独立不透明流体背景，防止滑动转场时与底层页面内容重影穿帮
+                            // 独立不透明背景层，防止滑动转场时与底层页面内容重影穿帮
                             Box(
                                 modifier = Modifier
                                     .layerBackdrop(subBgBackdrop)
                                     .fillMaxSize()
                             ) {
-                                FluidMeshBackground(
+                                AppBackgroundLayer(
                                     fluidColorsProvider = { fluidColorsState.value },
-                                    scrimColor = colors.scrim,
-                                    baseBackground = colors.background,
+                                    config = effectiveBackgroundConfig,
+                                    items = customBackgrounds,
+                                    store = container.customBackgroundStore,
+                                    forceFluid = false,
+                                    isActive = !fullPlayerOpen && positioningBackgroundItem == null,
                                     blobAlpha = 0.72f
                                 )
                             }
@@ -647,6 +696,7 @@ fun CloudPulseRoot(container: AppContainer) {
                                     .fillMaxSize()
                                     .bottomNavFadeMask(
                                         navBarBottomPx = navBarBottomPx,
+                                        enabled = { !useRail },
                                         fadeHeightDp = { 58f }
                                     )
                             ) { sub ->
@@ -743,8 +793,17 @@ fun CloudPulseRoot(container: AppContainer) {
                                         repository = repository,
                                         preferences = preferences,
                                         equalizerProcessor = container.equalizerProcessor,
+                                        soundEffectProcessor = container.soundEffectProcessor,
+                                        impulseResponseStore = container.impulseResponseStore,
+                                        customBackgroundStore = container.customBackgroundStore,
+                                        customBackgroundConfig = effectiveBackgroundConfig,
+                                        customBackgrounds = customBackgrounds,
+                                        fluidColors = fluidColorsState.value,
                                         themeMode = themeMode,
                                         audioQuality = audioQuality,
+                                        reopenBackgroundSheetNonce = reopenBackgroundSheetNonce,
+                                        onOpenPositionEditor = { item -> positioningBackgroundItem = item },
+                                        onPreviewBackgroundConfig = { previewBackgroundConfig = it },
                                         onBack = { popSubRoute() },
                                         onOpenLogin = { showLoginSheet = true },
                                         onToast = { playerController.emitToast(it) }
@@ -756,7 +815,7 @@ fun CloudPulseRoot(container: AppContainer) {
                 }
             }
 
-            // 悬浮迷你播放条：独立固定定位在底部导航栏上方，纯 GPU 淡入淡出与微移，绝不触发底栏重新布局
+            // 悬浮迷你播放条：手机贴于底部导航栏上方全宽；大屏在主内容区底部居中限宽悬浮并附带切歌键
             val playingTrack = playerState.currentTrack
             AnimatedVisibility(
                 visible = playingTrack != null && !isHeartPageVisible,
@@ -774,55 +833,121 @@ fun CloudPulseRoot(container: AppContainer) {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 60.dp)
-            ) {
-                playingTrack?.let { currentPlaying ->
-                    LiquidMiniPlayerBar(
-                        backdrop = mainBackdrop,
-                        track = currentPlaying,
-                        isPlaying = playerState.isPlaying,
-                        isLiked = likedIds.contains(currentPlaying.id),
-                        playMode = playerState.playMode,
-                        positionFlow = playerController.positionMs,
-                        durationMs = playerState.durationMs,
-                        onClick = { fullPlayerOpen = true },
-                        onToggleLike = {
-                            if (userProfile == null) {
-                                showLoginSheet = true
-                            } else {
-                                scope.launch {
-                                    val res = repository.toggleLike(currentPlaying)
-                                    playerController.emitToast(
-                                        res.fold(
-                                            onSuccess = { r ->
-                                                when {
-                                                    r.liked && r.isLocalOnly -> "已加入「我喜欢的音乐」（本地红心）"
-                                                    r.liked -> "已加入「我喜欢的音乐」"
-                                                    else -> "已取消红心"
-                                                }
-                                            },
-                                            onFailure = { err ->
-                                                "收藏失败：${err.message ?: "请稍后重试"}"
-                                            }
-                                        )
-                                    )
-                                }
-                            }
-                        },
-                        onTogglePlay = { playerController.togglePlayPause() }
+                    .padding(
+                        start = if (useRail) railOffset + 20.dp else 16.dp,
+                        end = if (useRail) 20.dp else 16.dp,
+                        bottom = if (useRail) 14.dp else 60.dp
                     )
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    playingTrack?.let { currentPlaying ->
+                        LiquidMiniPlayerBar(
+                            backdrop = mainBackdrop,
+                            track = currentPlaying,
+                            isPlaying = playerState.isPlaying,
+                            isLiked = likedIds.contains(currentPlaying.id),
+                            playMode = playerState.playMode,
+                            positionFlow = playerController.positionMs,
+                            durationMs = playerState.durationMs,
+                            onClick = { fullPlayerOpen = true },
+                            onToggleLike = {
+                                if (userProfile == null) {
+                                    showLoginSheet = true
+                                } else {
+                                    scope.launch {
+                                        val res = repository.toggleLike(currentPlaying)
+                                        playerController.emitToast(
+                                            res.fold(
+                                                onSuccess = { r ->
+                                                    when {
+                                                        r.liked && r.isLocalOnly -> "已加入「我喜欢的音乐」（本地红心）"
+                                                        r.liked -> "已加入「我喜欢的音乐」"
+                                                        else -> "已取消红心"
+                                                    }
+                                                },
+                                                onFailure = { err ->
+                                                    "收藏失败：${err.message ?: "请稍后重试"}"
+                                                }
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                            onTogglePlay = { playerController.togglePlayPause() },
+                            showTransportControls = useRail,
+                            onPrev = { playerController.playPrev() },
+                            onNext = { playerController.playNext() },
+                            modifier = if (useRail) Modifier.widthIn(max = 560.dp) else Modifier
+                        )
+                    }
                 }
             }
 
-            // 固定贴底的极简通栏导航栏：点击图标直切，零拖拽手势冲突
-            BottomTabBar(
-                activeTab = activeTab,
-                onSelectTab = { tab ->
-                    activeTab = tab
-                    clearSubRoutes()
-                },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
+            // 响应式主导航：手机保持极简通栏底部导航，大屏切换为左侧悬浮液态玻璃导航栏
+            if (useRail) {
+                LiquidNavigationRail(
+                    backdrop = mainBackdrop,
+                    activeTab = activeTab,
+                    expanded = adaptive.useExpandedRail,
+                    onSelectTab = { tab ->
+                        activeTab = tab
+                        clearSubRoutes()
+                    },
+                    modifier = Modifier.align(Alignment.CenterStart)
+                )
+            } else {
+                BottomTabBar(
+                    activeTab = activeTab,
+                    onSelectTab = { tab ->
+                        activeTab = tab
+                        clearSubRoutes()
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+
+            // 全屏自定义背景位置与缩放手势调整浮层
+            var lastPositioningItem by remember { mutableStateOf<CustomBackgroundItem?>(null) }
+            if (positioningBackgroundItem != null) {
+                lastPositioningItem = positioningBackgroundItem
+            }
+            AnimatedVisibility(
+                visible = positioningBackgroundItem != null,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180))
+            ) {
+                val editingItem = positioningBackgroundItem ?: lastPositioningItem
+                if (editingItem != null) {
+                    val latestItem = customBackgrounds.firstOrNull { it.id == editingItem.id } ?: editingItem
+                    CustomBackgroundPositionOverlay(
+                        item = latestItem,
+                        config = effectiveBackgroundConfig,
+                        allItems = customBackgrounds,
+                        fluidColorsProvider = { fluidColorsState.value },
+                        store = container.customBackgroundStore,
+                        onCancel = {
+                            positioningBackgroundItem = null
+                            reopenBackgroundSheetNonce++
+                        },
+                        onConfirm = { newScale, newOffsetX, newOffsetY ->
+                            scope.launch {
+                                preferences.updateCustomBackgroundTransform(
+                                    backgroundId = latestItem.id,
+                                    scale = newScale,
+                                    offsetX = newOffsetX,
+                                    offsetY = newOffsetY
+                                )
+                            }
+                            positioningBackgroundItem = null
+                            reopenBackgroundSheetNonce++
+                            playerController.emitToast("已保存背景位置与缩放")
+                        }
+                    )
+                }
+            }
 
             // 全屏沉浸式播放页
             AnimatedVisibility(
@@ -835,9 +960,14 @@ fun CloudPulseRoot(container: AppContainer) {
                     FullPlayerScreen(
                         playerState = playerState,
                         fluidColorsProvider = { fluidColorsState.value },
+                        customBackgroundConfig = effectiveBackgroundConfig,
+                        customBackgrounds = customBackgrounds,
+                        customBackgroundStore = container.customBackgroundStore,
                         audioQuality = audioQuality,
                         showTranslation = showTranslation,
                         equalizerConfig = equalizerConfig,
+                        soundEffectConfig = soundEffectConfig,
+                        customImpulses = customImpulses,
                         isLiked = likedIds.contains(cur.id),
                         isDownloaded = downloadedIds.contains(cur.id),
                         isDownloading = downloadingIds.contains(cur.id),
@@ -845,6 +975,8 @@ fun CloudPulseRoot(container: AppContainer) {
                         preferences = preferences,
                         playerController = playerController,
                         equalizerProcessor = container.equalizerProcessor,
+                        soundEffectProcessor = container.soundEffectProcessor,
+                        impulseResponseStore = container.impulseResponseStore,
                         onCollapse = { fullPlayerOpen = false },
                         onToggleLike = {
                             if (userProfile == null) {
@@ -883,7 +1015,7 @@ fun CloudPulseRoot(container: AppContainer) {
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 12.dp)
+                    .padding(start = if (useRail && !fullPlayerOpen) railOffset else 0.dp, top = 12.dp)
             ) {
                 toastMsg?.let { msg ->
                     Box(
@@ -907,12 +1039,14 @@ fun CloudPulseRoot(container: AppContainer) {
             ModalBottomSheet(
                 onDismissRequest = { actionTrack = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                sheetMaxWidth = adaptive.sheetMaxWidth,
                 containerColor = Color(0xF2141722),
                 contentColor = Color.White
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1004,6 +1138,7 @@ fun CloudPulseRoot(container: AppContainer) {
             ModalBottomSheet(
                 onDismissRequest = { collectTrack = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                sheetMaxWidth = adaptive.sheetMaxWidth,
                 containerColor = Color(0xF5141722),
                 contentColor = Color.White
             ) {
@@ -1046,7 +1181,7 @@ fun CloudPulseRoot(container: AppContainer) {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 320.dp),
+                                .heightIn(max = adaptive.sheetListMaxHeight),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(myPlaylists, key = { it.id }) { pl ->
@@ -1135,12 +1270,14 @@ fun CloudPulseRoot(container: AppContainer) {
                     }
                 },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                sheetMaxWidth = adaptive.sheetMaxWidth,
                 containerColor = Color(0xF5141722),
                 contentColor = Color.White
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1228,12 +1365,14 @@ fun CloudPulseRoot(container: AppContainer) {
             ModalBottomSheet(
                 onDismissRequest = { artistPickerList = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                sheetMaxWidth = adaptive.sheetMaxWidth,
                 containerColor = Color(0xF5141722),
                 contentColor = Color.White
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
                         .padding(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1293,6 +1432,7 @@ fun CloudPulseRoot(container: AppContainer) {
             ModalBottomSheet(
                 onDismissRequest = { showLoginSheet = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                sheetMaxWidth = adaptive.sheetMaxWidth,
                 containerColor = Color(0xF5141722),
                 contentColor = Color.White
             ) {
@@ -1301,6 +1441,8 @@ fun CloudPulseRoot(container: AppContainer) {
                     onLoginSuccess = { showLoginSheet = false },
                     onToast = { playerController.emitToast(it) }
                 )
+            }
+        }
             }
         }
     }
@@ -1331,11 +1473,13 @@ private fun ActionChip(
  */
 private fun Modifier.bottomNavFadeMask(
     navBarBottomPx: Float,
+    enabled: () -> Boolean = { true },
     fadeHeightDp: () -> Float = { 58f }
 ): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
     .drawWithContent {
         drawContent()
+        if (!enabled()) return@drawWithContent
         val h = size.height
         if (h > 1f) {
             val clearY = (h - navBarBottomPx - 52.dp.toPx()).coerceIn(0f, h)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,9 +26,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,12 +85,18 @@ import com.cloudpulse.music.data.model.Track
 import com.cloudpulse.music.ui.components.BottomTabBar
 import com.cloudpulse.music.ui.components.FluidMeshBackground
 import com.cloudpulse.music.ui.components.LiquidMiniPlayerBar
+import com.cloudpulse.music.ui.components.LiquidNavigationRail
 import com.cloudpulse.music.ui.components.MainTab
 import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.components.sizedImageUrl
+import com.cloudpulse.music.ui.theme.AdaptiveCenteredPage
 import com.cloudpulse.music.ui.theme.CloudPulseTheme
 import com.cloudpulse.music.ui.theme.FluidColors
+import com.cloudpulse.music.ui.theme.LocalAdaptiveLayout
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
+import com.cloudpulse.music.ui.theme.computeAdaptiveLayout
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.Dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -238,136 +247,148 @@ internal fun DiscoverContent(
     onCardClick: (DiscoverCard) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
-    val cardRows = remember(snapshot.cards) { snapshot.cards.chunked(2) }
+    val adaptive = LocalAdaptiveLayout.current
+    val gridColumns = adaptive.discoverGridColumns
+    val cardSpacing = if (adaptive.isCompactWidth) 10.dp else 12.dp
+    val cardHeight = when (gridColumns) {
+        4 -> 116.dp
+        3 -> 110.dp
+        else -> 102.dp
+    }
+    val cardRows = remember(snapshot.cards, gridColumns) { snapshot.cards.chunked(gridColumns) }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 148.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // 1. 顶部快捷搜索胶囊栏 + 刷新按钮
-        item(key = "discover_search_top") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+    AdaptiveCenteredPage(maxWidth = 1120.dp) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(
+                start = adaptive.discoverHorizontalPadding,
+                end = adaptive.discoverHorizontalPadding,
+                top = if (adaptive.isCompactWidth) 10.dp else 14.dp,
+                bottom = adaptive.discoverBottomPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(cardSpacing)
+        ) {
+            // 1. 顶部快捷搜索胶囊栏 + 刷新按钮
+            item(key = "discover_search_top") {
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                        .liquidGlass(
-                            backdrop = backdrop,
-                            shape = CircleShape,
-                            blurRadiusPx = 14f,
-                            refractionHeightPx = 14f,
-                            refractionAmountPx = 28f
-                        )
-                        .clip(CircleShape)
-                        .clickable(onClick = onQuickSearchClick)
-                        .padding(horizontal = 15.dp),
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "搜索",
-                        tint = colors.fgMuted,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = snapshot.searchHint.ifBlank { "搜索单曲、歌手、歌单" },
-                        color = colors.fgMuted,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .liquidGlass(
-                            backdrop = backdrop,
-                            shape = CircleShape,
-                            blurRadiusPx = 14f,
-                            refractionHeightPx = 14f,
-                            refractionAmountPx = 28f
-                        )
-                        .clip(CircleShape)
-                        .clickable(enabled = !manualRefreshing, onClick = onManualRefresh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (manualRefreshing) {
-                        CircularProgressIndicator(
-                            color = colors.fg,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    } else {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .liquidGlass(
+                                backdrop = backdrop,
+                                shape = CircleShape,
+                                blurRadiusPx = 14f,
+                                refractionHeightPx = 14f,
+                                refractionAmountPx = 28f
+                            )
+                            .clip(CircleShape)
+                            .clickable(onClick = onQuickSearchClick)
+                            .padding(horizontal = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新发现页",
-                            tint = colors.fgSecondary,
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "搜索",
+                            tint = colors.fgMuted,
                             modifier = Modifier.size(19.dp)
                         )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = snapshot.searchHint.ifBlank { "搜索单曲、歌手、歌单" },
+                            color = colors.fgMuted,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .liquidGlass(
+                                backdrop = backdrop,
+                                shape = CircleShape,
+                                blurRadiusPx = 14f,
+                                refractionHeightPx = 14f,
+                                refractionAmountPx = 28f
+                            )
+                            .clip(CircleShape)
+                            .clickable(enabled = !manualRefreshing, onClick = onManualRefresh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (manualRefreshing) {
+                            CircularProgressIndicator(
+                                color = colors.fg,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新发现页",
+                                tint = colors.fgSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // 2. 顶部焦点轮播横幅 Banner
-        if (snapshot.banners.isNotEmpty()) {
-            item(key = "discover_banner_carousel") {
-                DiscoverBannerCarousel(
-                    banners = snapshot.banners,
-                    isVisible = isVisible,
-                    onBannerClick = onBannerClick,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-            }
-        }
-
-        // 3. 双列圆角氛围色卡网格
-        if (loading && cardRows.isEmpty()) {
-            item(key = "discover_loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
+            // 2. 顶部焦点轮播横幅 Banner（手机单页全宽，大屏固定舒适比例并预览下一张）
+            if (snapshot.banners.isNotEmpty()) {
+                item(key = "discover_banner_carousel") {
+                    DiscoverBannerCarousel(
+                        banners = snapshot.banners,
+                        isVisible = isVisible,
+                        onBannerClick = onBannerClick,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
                 }
             }
-        } else {
-            items(
-                items = cardRows,
-                key = { row -> row.joinToString("_") { it.id } }
-            ) { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val left = row[0]
-                    DiscoverGridCard(
-                        card = left,
-                        onClick = { onCardClick(left) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    val right = row.getOrNull(1)
-                    if (right != null) {
-                        DiscoverGridCard(
-                            card = right,
-                            onClick = { onCardClick(right) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    } else {
-                        Spacer(Modifier.weight(1f))
+
+            // 3. 响应式圆角氛围色卡网格（2 / 3 / 4 列自适应）
+            if (loading && cardRows.isEmpty()) {
+                item(key = "discover_loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
+                    }
+                }
+            } else {
+                items(
+                    items = cardRows,
+                    key = { row -> row.joinToString("_") { it.id } }
+                ) { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(cardSpacing)
+                    ) {
+                        for (colIdx in 0 until gridColumns) {
+                            val card = row.getOrNull(colIdx)
+                            if (card != null) {
+                                DiscoverGridCard(
+                                    card = card,
+                                    cardHeight = cardHeight,
+                                    onClick = { onCardClick(card) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }
@@ -394,92 +415,173 @@ private fun DiscoverBannerCarousel(
         }
     }
 
-    val shape = RoundedCornerShape(16.dp)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(2.48f)
-            .clip(shape)
-            .background(colors.contentSurface)
-    ) {
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val banner = banners[page]
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val isWideBanner = maxWidth >= 540.dp
+        val shape = RoundedCornerShape(if (isWideBanner) 18.dp else 16.dp)
+
+        if (!isWideBanner) {
+            // 手机竖屏原版：全宽 2.48:1 焦点轮播
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .clickable { onBannerClick(banner) }
+                    .fillMaxWidth()
+                    .aspectRatio(2.48f)
+                    .clip(shape)
+                    .background(colors.contentSurface)
             ) {
-                if (banner.imageUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = bannerImageUrl(banner.imageUrl),
-                        contentDescription = banner.typeTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    DiscoverBannerSlide(
+                        banner = banners[page],
+                        onClick = { onBannerClick(banners[page]) }
                     )
-                } else {
+                }
+
+                if (banners.size > 1) {
+                    BannerDotIndicators(
+                        count = banners.size,
+                        current = pagerState.currentPage,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, bottom = 10.dp)
+                    )
+                }
+            }
+        } else if (banners.size == 1) {
+            // 大屏单张 Banner：限宽防拉成巨幅图
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 620.dp)
+                        .fillMaxWidth()
+                        .height(216.dp)
+                        .clip(shape)
+                        .background(colors.contentSurface)
+                ) {
+                    DiscoverBannerSlide(
+                        banner = banners.first(),
+                        onClick = { onBannerClick(banners.first()) }
+                    )
+                }
+            }
+        } else {
+            // 大屏多张 Banner：舒适高度 + 右侧自然露出下一张卡片预告
+            val pageWidth = (maxWidth * 0.64f).coerceIn(380.dp, 540.dp)
+            val bannerHeight = (pageWidth / 2.45f).coerceIn(170.dp, 218.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HorizontalPager(
+                    state = pagerState,
+                    pageSize = PageSize.Fixed(pageWidth),
+                    pageSpacing = 14.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(bannerHeight)
+                ) { page ->
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFFD9A796), Color(0xFFB57B68), Color(0xFF4A312C))
-                                )
-                            )
-                    )
-                }
-                // 底部微暗过渡，衬托指示圆点与右下角标
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color(0x52000000))
-                            )
+                            .clip(shape)
+                            .background(colors.contentSurface)
+                    ) {
+                        DiscoverBannerSlide(
+                            banner = banners[page],
+                            onClick = { onBannerClick(banners[page]) }
                         )
-                )
-                if (banner.typeTitle.isNotBlank()) {
-                    Text(
-                        text = banner.typeTitle,
-                        color = Color(0xFF1E293B),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 8.dp, bottom = 7.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xEBFFFFFF))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    )
+                    }
                 }
+                BannerDotIndicators(
+                    count = banners.size,
+                    current = pagerState.currentPage,
+                    activeColor = colors.fg.copy(alpha = 0.85f),
+                    inactiveColor = colors.fgMuted.copy(alpha = 0.4f),
+                    modifier = Modifier.padding(start = 4.dp)
+                )
             }
         }
+    }
+}
 
-        if (banners.size > 1) {
-            Row(
+@Composable
+private fun DiscoverBannerSlide(
+    banner: DiscoverBanner,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(onClick = onClick)
+    ) {
+        if (banner.imageUrl.isNotBlank()) {
+            AsyncImage(
+                model = bannerImageUrl(banner.imageUrl),
+                contentDescription = banner.typeTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 12.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                banners.forEachIndexed { idx, _ ->
-                    val selected = idx == pagerState.currentPage
-                    Box(
-                        modifier = Modifier
-                            .size(if (selected) 6.dp else 5.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (selected) Color.White.copy(alpha = 0.95f)
-                                else Color.White.copy(alpha = 0.42f)
-                            )
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFFD9A796), Color(0xFFB57B68), Color(0xFF4A312C))
+                        )
                     )
-                }
-            }
+            )
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(44.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color(0x52000000))
+                    )
+                )
+        )
+        if (banner.typeTitle.isNotBlank()) {
+            Text(
+                text = banner.typeTitle,
+                color = Color(0xFF1E293B),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 8.dp, bottom = 7.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xEBFFFFFF))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BannerDotIndicators(
+    count: Int,
+    current: Int,
+    modifier: Modifier = Modifier,
+    activeColor: Color = Color.White.copy(alpha = 0.95f),
+    inactiveColor: Color = Color.White.copy(alpha = 0.42f)
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (idx in 0 until count) {
+            val selected = idx == current
+            Box(
+                modifier = Modifier
+                    .size(if (selected) 6.dp else 5.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) activeColor else inactiveColor)
+            )
         }
     }
 }
@@ -487,6 +589,7 @@ private fun DiscoverBannerCarousel(
 @Composable
 private fun DiscoverGridCard(
     card: DiscoverCard,
+    cardHeight: Dp = 102.dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -513,7 +616,7 @@ private fun DiscoverGridCard(
 
     Box(
         modifier = modifier
-            .height(102.dp)
+            .height(cardHeight)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -697,59 +800,91 @@ private fun DiscoverScreenPreviewScaffold(themeMode: GlassThemeMode) {
             drawRect(colors.background)
             drawContent()
         }
-        Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .layerBackdrop(mainBackdrop)
-                    .fillMaxSize()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .layerBackdrop(bgBackdrop)
-                        .fillMaxSize()
-                ) {
-                    FluidMeshBackground(
-                        fluidColorsProvider = { FluidColors() },
-                        scrimColor = colors.scrim,
-                        baseBackground = colors.background,
-                        blobAlpha = 0.65f
-                    )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val adaptive = remember(maxWidth, maxHeight) {
+                computeAdaptiveLayout(maxWidth.value, maxHeight.value)
+            }
+            CompositionLocalProvider(LocalAdaptiveLayout provides adaptive) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .layerBackdrop(mainBackdrop)
+                            .fillMaxSize()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .layerBackdrop(bgBackdrop)
+                                .fillMaxSize()
+                        ) {
+                            FluidMeshBackground(
+                                fluidColorsProvider = { FluidColors() },
+                                scrimColor = colors.scrim,
+                                baseBackground = colors.background,
+                                blobAlpha = 0.65f
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = adaptive.railWidth)
+                        ) {
+                            DiscoverContent(
+                                backdrop = bgBackdrop,
+                                snapshot = sampleSnapshot,
+                                loading = false,
+                                manualRefreshing = false,
+                                onQuickSearchClick = {},
+                                onManualRefresh = {},
+                                onBannerClick = {},
+                                onCardClick = {}
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (adaptive.useNavigationRail) adaptive.railWidth + 20.dp else 16.dp,
+                                end = if (adaptive.useNavigationRail) 20.dp else 16.dp,
+                                bottom = if (adaptive.useNavigationRail) 14.dp else 60.dp
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LiquidMiniPlayerBar(
+                            backdrop = mainBackdrop,
+                            track = sampleTrack,
+                            isPlaying = false,
+                            isLiked = true,
+                            playMode = PlayMode.LOOP,
+                            positionFlow = posFlow,
+                            durationMs = sampleTrack.durationMs,
+                            onClick = {},
+                            onToggleLike = {},
+                            onTogglePlay = {},
+                            showTransportControls = adaptive.useNavigationRail,
+                            onPrev = {},
+                            onNext = {},
+                            modifier = if (adaptive.useNavigationRail) Modifier.widthIn(max = 560.dp) else Modifier
+                        )
+                    }
+                    if (adaptive.useNavigationRail) {
+                        LiquidNavigationRail(
+                            backdrop = mainBackdrop,
+                            activeTab = MainTab.DISCOVER,
+                            expanded = adaptive.useExpandedRail,
+                            onSelectTab = {},
+                            modifier = Modifier.align(Alignment.CenterStart)
+                        )
+                    } else {
+                        BottomTabBar(
+                            activeTab = MainTab.DISCOVER,
+                            onSelectTab = {},
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
                 }
-                DiscoverContent(
-                    backdrop = bgBackdrop,
-                    snapshot = sampleSnapshot,
-                    loading = false,
-                    manualRefreshing = false,
-                    onQuickSearchClick = {},
-                    onManualRefresh = {},
-                    onBannerClick = {},
-                    onCardClick = {}
-                )
             }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 60.dp)
-            ) {
-                LiquidMiniPlayerBar(
-                    backdrop = mainBackdrop,
-                    track = sampleTrack,
-                    isPlaying = false,
-                    isLiked = true,
-                    playMode = PlayMode.LOOP,
-                    positionFlow = posFlow,
-                    durationMs = sampleTrack.durationMs,
-                    onClick = {},
-                    onToggleLike = {},
-                    onTogglePlay = {}
-                )
-            }
-            BottomTabBar(
-                activeTab = MainTab.DISCOVER,
-                onSelectTab = {},
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
         }
     }
 }
@@ -764,4 +899,22 @@ private fun DiscoverScreenLightPreview() {
 @Composable
 private fun DiscoverScreenDarkPreview() {
     DiscoverScreenPreviewScaffold(GlassThemeMode.DARK)
+}
+
+@Preview(name = "发现页 · 折叠屏展开", showBackground = true, widthDp = 720, heightDp = 840)
+@Composable
+private fun DiscoverScreenFoldablePreview() {
+    DiscoverScreenPreviewScaffold(GlassThemeMode.DARK)
+}
+
+@Preview(name = "发现页 · 平板横屏深色", showBackground = true, widthDp = 1280, heightDp = 800)
+@Composable
+private fun DiscoverScreenTabletDarkPreview() {
+    DiscoverScreenPreviewScaffold(GlassThemeMode.DARK)
+}
+
+@Preview(name = "发现页 · 平板横屏浅色", showBackground = true, widthDp = 1280, heightDp = 800)
+@Composable
+private fun DiscoverScreenTabletLightPreview() {
+    DiscoverScreenPreviewScaffold(GlassThemeMode.LIGHT)
 }

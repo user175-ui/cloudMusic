@@ -28,10 +28,14 @@ import com.cloudpulse.music.CloudPulseApp
 import com.cloudpulse.music.MainActivity
 import com.cloudpulse.music.R
 import com.cloudpulse.music.data.local.AudioCacheManager
+import com.cloudpulse.music.data.model.ReverbEngineMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -84,12 +88,52 @@ class PlaybackService : MediaSessionService() {
         }
 
         val equalizerProcessor = app.container.equalizerProcessor
+        val soundEffectProcessor = app.container.soundEffectProcessor
+        val impulseStore = app.container.impulseResponseStore
         serviceScope.launch {
             app.container.preferences.equalizerConfig
                 .distinctUntilChanged()
                 .collect { config ->
                     equalizerProcessor.updateConfig(config)
                 }
+        }
+
+        val activeSampleRateFlow = MutableStateFlow(soundEffectProcessor.currentSampleRate())
+        soundEffectProcessor.setOnSampleRateChangedListener { newRate ->
+            activeSampleRateFlow.value = newRate
+        }
+
+        serviceScope.launch {
+            app.container.preferences.soundEffectConfig
+                .distinctUntilChanged()
+                .collect { config ->
+                    soundEffectProcessor.updateConfig(config)
+                }
+        }
+
+        // 当启用卷积空间、切换脉冲或音频流采样率变化时，后台异步加载/重采样对应脉冲并无锁切换
+        serviceScope.launch {
+            combine(
+                app.container.preferences.soundEffectConfig.distinctUntilChanged(),
+                app.container.preferences.customImpulses.distinctUntilChanged(),
+                activeSampleRateFlow
+            ) { fxConfig, customList, sampleRate ->
+                Triple(fxConfig, customList, sampleRate)
+            }.collectLatest { (fxConfig, customList, sampleRate) ->
+                if (fxConfig.enabled &&
+                    fxConfig.reverbMode == ReverbEngineMode.CONVOLUTION &&
+                    fxConfig.reverbWet >= 0.02f
+                ) {
+                    val ir = impulseStore.loadImpulse(
+                        impulseId = fxConfig.selectedImpulseId,
+                        targetSampleRate = sampleRate,
+                        customItems = customList
+                    )
+                    if (ir != null) {
+                        soundEffectProcessor.updateImpulseResponse(fxConfig.selectedImpulseId, ir)
+                    }
+                }
+            }
         }
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
@@ -101,7 +145,7 @@ class PlaybackService : MediaSessionService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(equalizerProcessor))
+                    .setAudioProcessors(arrayOf(equalizerProcessor, soundEffectProcessor))
                     .build()
             }
         }
@@ -199,6 +243,8 @@ class PlaybackService : MediaSessionService() {
 
     @OptIn(UnstableApi::class)
     override fun onDestroy() {
+        (application as? CloudPulseApp)?.container?.soundEffectProcessor
+            ?.setOnSampleRateChangedListener(null)
         serviceScope.cancel()
         mediaSession?.run {
             player.release()

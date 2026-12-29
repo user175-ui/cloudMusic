@@ -50,4 +50,93 @@ class GitHubGistSyncManagerTest {
         assertFalse(merged.deletedLocalLikedIds.containsKey(10L))
         assertEquals(4000L, merged.deletedLocalLikedIds[20L])
     }
+
+    @Test
+    fun `mergePayloads merges manual fallback mappings and respects tombstones`() {
+        val local = GistSyncPayload(
+            fallbackMappings = listOf(
+                SyncedFallbackMapping(
+                    trackId = 100L,
+                    externalId = "BV1LOCAL",
+                    matchedTitle = "本地手动选源",
+                    isManual = true,
+                    updatedAt = 2000L
+                ),
+                SyncedFallbackMapping(
+                    trackId = 200L,
+                    externalId = "BV1OLD",
+                    matchedTitle = "即将被重置",
+                    isManual = true,
+                    updatedAt = 1000L
+                )
+            )
+        )
+        val remote = GistSyncPayload(
+            fallbackMappings = listOf(
+                SyncedFallbackMapping(
+                    trackId = 100L,
+                    externalId = "BV1REMOTE_AUTO",
+                    matchedTitle = "云端自动匹配",
+                    isManual = false,
+                    updatedAt = 5000L
+                ),
+                SyncedFallbackMapping(
+                    trackId = 300L,
+                    externalId = "BV1NEW",
+                    matchedTitle = "另一台设备选的源",
+                    isManual = true,
+                    updatedAt = 3000L
+                )
+            ),
+            deletedFallbackTrackIds = mapOf(200L to 4000L)
+        )
+
+        val merged = GitHubGistSyncManager.mergePayloads(local, remote, nowMs = 6000L)
+        val byTrack = merged.fallbackMappings.associateBy { it.trackId }
+        // 100L 本地手动绑定优先于云端自动匹配
+        assertEquals("BV1LOCAL", byTrack[100L]?.externalId)
+        // 200L 删除墓碑 (4000) 晚于更新时间 (1000)，应当移除
+        assertFalse(byTrack.containsKey(200L))
+        // 300L 来自另一台设备的手动绑定应当保留
+        assertEquals("BV1NEW", byTrack[300L]?.externalId)
+    }
+
+    @Test
+    fun `mergePayloads syncs blocked sources and drops mappings pointing to blocked bvid`() {
+        val local = GistSyncPayload(
+            fallbackMappings = listOf(
+                SyncedFallbackMapping(
+                    trackId = 500L,
+                    externalId = "BV1BAD",
+                    matchedTitle = "不想要的版本",
+                    isManual = true,
+                    updatedAt = 2000L
+                )
+            ),
+            deletedBlockedExternalIds = mapOf("BV1UNBLOCK" to 5000L)
+        )
+        val remote = GistSyncPayload(
+            blockedFallbackSources = listOf(
+                SyncedBlockedFallbackSource(
+                    externalId = "BV1BAD",
+                    trackId = 500L,
+                    title = "不想要的版本",
+                    blockedAt = 3000L
+                ),
+                SyncedBlockedFallbackSource(
+                    externalId = "BV1UNBLOCK",
+                    trackId = 501L,
+                    title = "已恢复版本",
+                    blockedAt = 2000L
+                )
+            )
+        )
+
+        val merged = GitHubGistSyncManager.mergePayloads(local, remote, nowMs = 6000L)
+        val blockedIds = merged.blockedFallbackSources.map { it.externalId }.toSet()
+        assertTrue(blockedIds.contains("BV1BAD"))
+        assertFalse(blockedIds.contains("BV1UNBLOCK"))
+        // 指向被屏蔽 BV1BAD 的换源映射应当自动剔除
+        assertTrue(merged.fallbackMappings.none { it.externalId == "BV1BAD" })
+    }
 }

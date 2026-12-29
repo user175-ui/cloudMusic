@@ -1,7 +1,11 @@
 package com.cloudpulse.music.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,22 +80,35 @@ import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
 import com.cloudpulse.music.data.MusicRepository
 import com.cloudpulse.music.data.local.AudioCacheLimit
+import com.cloudpulse.music.data.local.CustomBackgroundStore
 import com.cloudpulse.music.data.local.GistSyncConfig
 import com.cloudpulse.music.data.local.GlassThemeMode
+import com.cloudpulse.music.data.local.ImpulseResponseStore
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.model.AudioQuality
+import com.cloudpulse.music.data.model.CustomBackgroundConfig
+import com.cloudpulse.music.data.model.CustomBackgroundItem
+import com.cloudpulse.music.data.model.CustomImpulseItem
 import com.cloudpulse.music.data.model.EqualizerConfig
-import com.cloudpulse.music.data.model.EqualizerPreset
 import com.cloudpulse.music.data.model.PlayRecordItem
 import com.cloudpulse.music.data.model.Playlist
+import com.cloudpulse.music.data.model.ReverbEngineMode
+import com.cloudpulse.music.data.model.SoundEffectConfig
+import com.cloudpulse.music.data.model.SoundEffectScene
 import com.cloudpulse.music.data.model.Track
+import com.cloudpulse.music.data.model.UserProfile
 import com.cloudpulse.music.player.EqualizerAudioProcessor
+import com.cloudpulse.music.player.SoundEffectAudioProcessor
 import com.cloudpulse.music.ui.components.ConnectedEqualizerPanel
+import com.cloudpulse.music.ui.components.CustomBackgroundSheet
 import com.cloudpulse.music.ui.components.EqualizerPanelColors
 import com.cloudpulse.music.ui.components.TrackRowItem
 import com.cloudpulse.music.ui.components.formatListenDurationSec
 import com.cloudpulse.music.ui.components.liquidGlass
 import com.cloudpulse.music.ui.components.sizedImageUrl
+import com.cloudpulse.music.ui.theme.AdaptiveCenteredPage
+import com.cloudpulse.music.ui.theme.FluidColors
+import com.cloudpulse.music.ui.theme.LocalAdaptiveLayout
 import com.cloudpulse.music.ui.theme.LocalCloudPulseColors
 import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +131,7 @@ fun LibraryScreen(
     onCreatePlaylistClick: () -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
+    val adaptive = LocalAdaptiveLayout.current
     val profile by repository.userProfile.collectAsState()
     val playlists by repository.userPlaylists.collectAsState()
     val likedIds by repository.likedTrackIds.collectAsState()
@@ -131,12 +151,20 @@ fun LibraryScreen(
         playlists.filter { !it.isMine }
     }
     val shownPlaylists = if (segment == 0) createdPlaylists else collectedPlaylists
+    val playlistColumns = adaptive.libraryPlaylistColumns
+    val useTwoColDashboard = adaptive.useLibraryDashboardTwoColumn
 
+    AdaptiveCenteredPage(maxWidth = 1120.dp) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 180.dp)
+        contentPadding = PaddingValues(
+            start = adaptive.screenHorizontalPadding,
+            end = adaptive.screenHorizontalPadding,
+            top = 12.dp,
+            bottom = adaptive.listBottomPadding
+        )
     ) {
         // 顶栏
         item(key = "lib_top") {
@@ -172,166 +200,90 @@ fun LibraryScreen(
             }
         }
 
-        // 账号与听歌时长统计卡片
-        item(key = "lib_account") {
-            Box(modifier = Modifier.padding(bottom = 20.dp)) {
-            val user = profile
-            if (user != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(colors.contentSurface)
-                        .clickable(onClick = onOpenStats)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AsyncImage(
-                            model = sizedImageUrl(user.avatarUrl, 200),
-                            contentDescription = user.nickname,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(colors.contentActive)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(user.nickname, color = colors.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "Lv.${user.level}",
-                                    color = colors.fg,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(colors.contentActive)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            Text("查看网易云听歌排行与本机时长 ›", color = colors.fgSecondary, fontSize = 12.sp)
-                        }
-                    }
-
-                    Box(modifier = Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
-
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        StatCell("累计听歌(首)", user.listenSongs.toString(), Modifier.weight(1f))
-                        StatCell("今日听歌时长", formatListenDurationSec(todayListenSec), Modifier.weight(1f))
-                        if (user.cloudListenSeconds > 0L) {
-                            val cloudHours = user.cloudListenSeconds / 3600L
-                            val cloudLabel = if (cloudHours > 0L) "${cloudHours}h" else "${(user.cloudListenSeconds / 60L).coerceAtLeast(1L)}m"
-                            StatCell("云端听歌时长", cloudLabel, Modifier.weight(1f))
-                        } else {
-                            StatCell("本机总时长", "${totalListenSec / 3600L}h ${(totalListenSec % 3600L) / 60L}m", Modifier.weight(1f))
-                        }
-                    }
-                }
-            } else {
+        if (useTwoColDashboard) {
+            // 宽屏双列仪表盘：左账号听歌统计，右「我喜欢的音乐」+ 三快捷入口
+            item(key = "lib_wide_dashboard") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(colors.contentSurface)
-                        .clickable(onClick = onOpenLogin)
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(bottom = 22.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("登录网易云音乐账号", color = colors.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text("同步红心歌单、收藏夹、心动模式与听歌记录", color = colors.fgSecondary, fontSize = 12.sp)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "去登录",
-                        color = colors.primaryBtnFg,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.primaryBtnBg)
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    LibraryAccountCard(
+                        profile = profile,
+                        todayListenSec = todayListenSec,
+                        totalListenSec = totalListenSec,
+                        onOpenStats = onOpenStats,
+                        onOpenLogin = onOpenLogin,
+                        modifier = Modifier.weight(1f)
                     )
-                }
-            }
-            }
-        }
-
-        // 我喜欢的音乐卡片：点击主体直达「我喜欢的音乐」歌单详情页，右侧「心动模式」独立按钮
-        item(key = "lib_liked") {
-            Row(
-                modifier = Modifier
-                    .padding(bottom = 20.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(colors.contentSurface)
-                    .clickable {
-                        if (likedPlaylist != null) onOpenLikedPlaylist(likedPlaylist) else onOpenLogin()
-                    }
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFFF43F5E), Color(0xFFDB2777)))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("我喜欢的音乐", color = colors.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (profile != null) "${likedIds.size} 首红心单曲 · 查看歌单 ›" else "登录后查看红心歌单 ›",
-                        color = colors.fgSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .liquidGlass(
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        LibraryLikedCard(
                             backdrop = backdrop,
-                            shape = CircleShape,
-                            blurRadiusPx = 14f,
-                            refractionHeightPx = 14f,
-                            refractionAmountPx = 28f
+                            profile = profile,
+                            likedCount = likedIds.size,
+                            likedPlaylist = likedPlaylist,
+                            onOpenLikedPlaylist = onOpenLikedPlaylist,
+                            onStartHeartMode = onStartHeartMode,
+                            onOpenLogin = onOpenLogin,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        .clip(CircleShape)
-                        .clickable {
-                            if (profile != null) onStartHeartMode() else onOpenLogin()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            QuickTile("最近播放", "${recentPlays.size} 首记录", Modifier.weight(1f), onOpenRecentPlays)
+                            QuickTile("听歌排行", "最近 & 周榜", Modifier.weight(1f), onOpenStats)
+                            QuickTile("离线下载", "${downloads.size} 首已保存", Modifier.weight(1f), onOpenDownloads)
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text("心动模式", color = colors.accentRose, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-        }
+        } else {
+            // 手机与窄屏：原样单列排布
+            item(key = "lib_account") {
+                LibraryAccountCard(
+                    profile = profile,
+                    todayListenSec = todayListenSec,
+                    totalListenSec = totalListenSec,
+                    onOpenStats = onOpenStats,
+                    onOpenLogin = onOpenLogin,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 20.dp)
+                )
+            }
 
-        // 快捷入口行（精简为 3 卡片：最近播放 / 听歌排行 / 离线下载）
-        item(key = "lib_quick_tiles") {
-            Row(
-                modifier = Modifier
-                    .padding(bottom = 20.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                QuickTile("最近播放", "${recentPlays.size} 首记录", Modifier.weight(1f), onOpenRecentPlays)
-                QuickTile("听歌排行", "最近 & 周榜", Modifier.weight(1f), onOpenStats)
-                QuickTile("离线下载", "${downloads.size} 首已保存", Modifier.weight(1f), onOpenDownloads)
+            item(key = "lib_liked") {
+                LibraryLikedCard(
+                    backdrop = backdrop,
+                    profile = profile,
+                    likedCount = likedIds.size,
+                    likedPlaylist = likedPlaylist,
+                    onOpenLikedPlaylist = onOpenLikedPlaylist,
+                    onStartHeartMode = onStartHeartMode,
+                    onOpenLogin = onOpenLogin,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 20.dp)
+                )
+            }
+
+            item(key = "lib_quick_tiles") {
+                Row(
+                    modifier = Modifier
+                        .padding(bottom = 20.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    QuickTile("最近播放", "${recentPlays.size} 首记录", Modifier.weight(1f), onOpenRecentPlays)
+                    QuickTile("听歌排行", "最近 & 周榜", Modifier.weight(1f), onOpenStats)
+                    QuickTile("离线下载", "${downloads.size} 首已保存", Modifier.weight(1f), onOpenDownloads)
+                }
             }
         }
 
@@ -400,7 +352,7 @@ fun LibraryScreen(
             }
         }
 
-        // 歌单虚拟化列表
+        // 歌单虚拟化列表 / 大屏 2-3 列网格
         if (shownPlaylists.isEmpty()) {
             item(key = "lib_empty_playlists") {
                 Box(
@@ -425,46 +377,267 @@ fun LibraryScreen(
                     )
                 }
             }
-        } else {
+        } else if (playlistColumns <= 1) {
             items(
                 items = shownPlaylists,
                 key = { pl -> "lib_pl_${pl.id}" }
             ) { pl ->
-                Row(
+                LibraryPlaylistCard(
+                    playlist = pl,
+                    onClick = { onOpenPlaylist(pl) },
                     modifier = Modifier
                         .padding(bottom = 10.dp)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(colors.contentSurface)
-                        .clickable { onOpenPlaylist(pl) }
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                )
+            }
+        } else {
+            val playlistRows = shownPlaylists.chunked(playlistColumns)
+            items(
+                items = playlistRows,
+                key = { row -> "lib_pl_row_${row.joinToString("_") { it.id.toString() }}" }
+            ) { row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    AsyncImage(
-                        model = sizedImageUrl(pl.coverUrl, 240),
-                        contentDescription = pl.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = pl.name,
-                            color = colors.fg,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text("${pl.trackCount} 首 · by ${pl.creatorName}", color = colors.fgSecondary, fontSize = 12.sp)
+                    for (col in 0 until playlistColumns) {
+                        val pl = row.getOrNull(col)
+                        if (pl != null) {
+                            LibraryPlaylistCard(
+                                playlist = pl,
+                                onClick = { onOpenPlaylist(pl) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
-                    Text("›", color = colors.fgMuted, fontSize = 18.sp)
                 }
             }
         }
+    }
+    }
+}
+
+@Composable
+private fun LibraryAccountCard(
+    profile: UserProfile?,
+    todayListenSec: Long,
+    totalListenSec: Long,
+    onOpenStats: () -> Unit,
+    onOpenLogin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCloudPulseColors.current
+    Box(modifier = modifier) {
+        if (profile != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colors.contentSurface)
+                    .clickable(onClick = onOpenStats)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AsyncImage(
+                        model = sizedImageUrl(profile.avatarUrl, 200),
+                        contentDescription = profile.nickname,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.contentActive)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = profile.nickname,
+                                color = colors.fg,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Lv.${profile.level}",
+                                color = colors.fg,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.contentActive)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text("查看网易云听歌排行与本机时长 ›", color = colors.fgSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
+
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    StatCell("累计听歌(首)", profile.listenSongs.toString(), Modifier.weight(1f))
+                    StatCell("今日听歌时长", formatListenDurationSec(todayListenSec), Modifier.weight(1f))
+                    if (profile.cloudListenSeconds > 0L) {
+                        val cloudHours = profile.cloudListenSeconds / 3600L
+                        val cloudLabel = if (cloudHours > 0L) "${cloudHours}h" else "${(profile.cloudListenSeconds / 60L).coerceAtLeast(1L)}m"
+                        StatCell("云端听歌时长", cloudLabel, Modifier.weight(1f))
+                    } else {
+                        StatCell("本机总时长", "${totalListenSec / 3600L}h ${(totalListenSec % 3600L) / 60L}m", Modifier.weight(1f))
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colors.contentSurface)
+                    .clickable(onClick = onOpenLogin)
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("登录网易云音乐账号", color = colors.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text("同步红心歌单、收藏夹、心动模式与听歌记录", color = colors.fgSecondary, fontSize = 12.sp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "去登录",
+                    color = colors.primaryBtnFg,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.primaryBtnBg)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryLikedCard(
+    backdrop: Backdrop,
+    profile: UserProfile?,
+    likedCount: Int,
+    likedPlaylist: Playlist?,
+    onOpenLikedPlaylist: (Playlist) -> Unit,
+    onStartHeartMode: () -> Unit,
+    onOpenLogin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCloudPulseColors.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(26.dp))
+            .background(colors.contentSurface)
+            .clickable {
+                if (likedPlaylist != null) onOpenLikedPlaylist(likedPlaylist) else onOpenLogin()
+            }
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFFF43F5E), Color(0xFFDB2777)))),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Favorite,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text("我喜欢的音乐", color = colors.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (profile != null) "$likedCount 首红心单曲 · 查看歌单 ›" else "登录后查看红心歌单 ›",
+                color = colors.fgSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(
+            modifier = Modifier
+                .liquidGlass(
+                    backdrop = backdrop,
+                    shape = CircleShape,
+                    blurRadiusPx = 14f,
+                    refractionHeightPx = 14f,
+                    refractionAmountPx = 28f
+                )
+                .clip(CircleShape)
+                .clickable {
+                    if (profile != null) onStartHeartMode() else onOpenLogin()
+                }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text("心动模式", color = colors.accentRose, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun LibraryPlaylistCard(
+    playlist: Playlist,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCloudPulseColors.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(colors.contentSurface)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = sizedImageUrl(playlist.coverUrl, 240),
+            contentDescription = playlist.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(54.dp)
+                .clip(RoundedCornerShape(14.dp))
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = playlist.name,
+                color = colors.fg,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "${playlist.trackCount} 首 · by ${playlist.creatorName}",
+                color = colors.fgSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text("›", color = colors.fgMuted, fontSize = 18.sp)
     }
 }
 
@@ -516,6 +689,7 @@ fun PlaylistDetailScreen(
     onToast: (String) -> Unit = {}
 ) {
     val colors = LocalCloudPulseColors.current
+    val adaptive = LocalAdaptiveLayout.current
     val scope = rememberCoroutineScope()
     val userPlaylists by repository.userPlaylists.collectAsState()
     val isMinePlaylist = playlist.isMine || userPlaylists.any { it.id == playlist.id && it.isMine }
@@ -586,311 +760,539 @@ fun PlaylistDetailScreen(
         )
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 180.dp)
-    ) {
-        item(key = "header_bar") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BackGlassButton(backdrop = backdrop, label = "返回", onClick = onBack)
-                Text("共 ${tracks.size.takeIf { it > 0 } ?: playlist.trackCount} 首", color = colors.fgMuted, fontSize = 12.sp)
-            }
-        }
-
-        item(key = "playlist_card") {
+    if (adaptive.useTwoPaneDetail) {
+        // 大屏双栏 Master-Detail：左固定歌单封面与操作，右独立滚动曲目列表
+        AdaptiveCenteredPage(maxWidth = 1160.dp) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(colors.contentSurface)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = adaptive.screenHorizontalPadding)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isLikedPlaylist) {
-                        Box(
-                            modifier = Modifier
-                                .size(92.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(Brush.linearGradient(listOf(Color(0xFFF43F5E), Color(0xFF9333EA)))),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(42.dp))
-                        }
-                    } else {
-                        AsyncImage(
-                            model = sizedImageUrl(playlist.coverUrl, 360),
-                            contentDescription = playlist.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(92.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isLikedPlaylist) "我喜欢的音乐" else playlist.name,
-                            color = colors.fg,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text("by ${playlist.creatorName}", color = colors.fgSecondary, fontSize = 12.5.sp)
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BackGlassButton(backdrop = backdrop, label = "返回", onClick = onBack)
+                    Text("共 ${tracks.size.takeIf { it > 0 } ?: playlist.trackCount} 首", color = colors.fgMuted, fontSize = 12.sp)
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(colors.primaryBtnBg)
-                            .clickable(enabled = tracks.isNotEmpty()) {
-                                onPlayTracks(tracks, 0, "正在播放 · ${playlist.name}")
-                            }
-                            .padding(vertical = 11.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
+                            .width(adaptive.detailSidePaneWidth)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = adaptive.listBottomPadding)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, null, tint = colors.primaryBtnFg, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("播放全部", color = colors.primaryBtnFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    if (isLikedPlaylist) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
-                                .clip(CircleShape)
-                                .clickable(onClick = onStartHeartMode)
-                                .padding(vertical = 11.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.Favorite, null, tint = colors.accentRose, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("开启心动模式", color = colors.accentRose, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    } else if (isMinePlaylist) {
-                        Row(
-                            modifier = Modifier
-                                .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
-                                .clip(CircleShape)
-                                .clickable { showDeleteConfirm = true }
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, null, tint = colors.accentRose, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("删除歌单", color = colors.accentRose, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
-                                .clip(CircleShape)
-                                .clickable(enabled = !togglingSubscribe) {
-                                    if (!isLoggedIn) {
-                                        onRequireLogin()
-                                    } else {
-                                        togglingSubscribe = true
-                                        scope.launch {
-                                            val res = repository.togglePlaylistSubscribe(playlist)
-                                            togglingSubscribe = false
-                                            res.onSuccess { subNow ->
-                                                onToast(if (subNow) "已收藏歌单「${playlist.name}」" else "已取消收藏歌单")
-                                            }.onFailure { err ->
-                                                onToast(err.message ?: "操作失败，请稍后重试")
-                                            }
+                        PlaylistHeaderCard(
+                            backdrop = backdrop,
+                            playlist = playlist,
+                            isLikedPlaylist = isLikedPlaylist,
+                            isMinePlaylist = isMinePlaylist,
+                            isSubscribedPlaylist = isSubscribedPlaylist,
+                            togglingSubscribe = togglingSubscribe,
+                            hasTracks = tracks.isNotEmpty(),
+                            isSidePane = true,
+                            onPlayAll = { onPlayTracks(tracks, 0, "正在播放 · ${playlist.name}") },
+                            onStartHeartMode = onStartHeartMode,
+                            onDeleteClick = { showDeleteConfirm = true },
+                            onToggleSubscribe = {
+                                if (!isLoggedIn) {
+                                    onRequireLogin()
+                                } else {
+                                    togglingSubscribe = true
+                                    scope.launch {
+                                        val res = repository.togglePlaylistSubscribe(playlist)
+                                        togglingSubscribe = false
+                                        res.onSuccess { subNow ->
+                                            onToast(if (subNow) "已收藏歌单「${playlist.name}」" else "已取消收藏歌单")
+                                        }.onFailure { err ->
+                                            onToast(err.message ?: "操作失败，请稍后重试")
                                         }
                                     }
                                 }
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val subTint = if (isSubscribedPlaylist) colors.accentRose else colors.fg
-                            Icon(
-                                imageVector = if (isSubscribedPlaylist) Icons.Rounded.Check else Icons.Rounded.Add,
-                                contentDescription = null,
-                                tint = subTint,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (isSubscribedPlaylist) "已收藏" else "收藏歌单",
-                                color = subTint,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                            }
+                        )
                     }
-                }
-            }
-        }
 
-        if (isLikedPlaylist && !loading && tracks.isNotEmpty()) {
-            item(key = "liked_search_bar") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 14.dp)
-                        .clip(CircleShape)
-                        .background(colors.contentSurface)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "搜索",
-                        tint = colors.fgMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (filterQuery.isEmpty()) {
-                            Text(
-                                text = "搜索我喜欢的歌名、歌手或专辑",
-                                color = colors.fgMuted,
-                                fontSize = 13.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentPadding = PaddingValues(bottom = adaptive.listBottomPadding)
+                    ) {
+                        if (isLikedPlaylist && !loading && tracks.isNotEmpty()) {
+                            item(key = "liked_search_bar") {
+                                LikedPlaylistSearchBar(
+                                    filterQuery = filterQuery,
+                                    onQueryChange = { filterQuery = it },
+                                    matchedCount = displayedEntries.size,
+                                    totalCount = tracks.size,
+                                    modifier = Modifier.padding(bottom = 14.dp)
+                                )
+                            }
                         }
-                        BasicTextField(
-                            value = filterQuery,
-                            onValueChange = { filterQuery = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = colors.fg, fontSize = 13.5.sp),
-                            cursorBrush = SolidColor(colors.fg),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (trimmedQuery.isNotEmpty()) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "${displayedEntries.size}/${tracks.size}",
-                            color = colors.fgMuted,
-                            fontSize = 11.5.sp
-                        )
-                    }
-                    if (filterQuery.isNotEmpty()) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "清除搜索",
-                            tint = colors.fgSecondary,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .clickable { filterQuery = "" }
+                        playlistTrackListItems(
+                            loading = loading,
+                            tracks = tracks,
+                            displayedEntries = displayedEntries,
+                            isMinePlaylist = isMinePlaylist,
+                            trimmedQuery = trimmedQuery,
+                            playlistName = playlist.name,
+                            currentTrackId = currentTrackId,
+                            downloadedIds = downloadedIds,
+                            colors = colors,
+                            onClearQuery = { filterQuery = "" },
+                            onPlayTracks = onPlayTracks,
+                            onTrackMoreClick = onTrackMoreClick
                         )
                     }
                 }
             }
         }
-
-        if (loading) {
-            item(key = "loading") {
-                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
+    } else {
+        AdaptiveCenteredPage(maxWidth = 820.dp) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+                contentPadding = PaddingValues(
+                    start = adaptive.screenHorizontalPadding,
+                    end = adaptive.screenHorizontalPadding,
+                    top = 10.dp,
+                    bottom = adaptive.listBottomPadding
+                )
+            ) {
+                item(key = "header_bar") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 18.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BackGlassButton(backdrop = backdrop, label = "返回", onClick = onBack)
+                        Text("共 ${tracks.size.takeIf { it > 0 } ?: playlist.trackCount} 首", color = colors.fgMuted, fontSize = 12.sp)
+                    }
                 }
+
+                item(key = "playlist_card") {
+                    Box(modifier = Modifier.padding(bottom = 18.dp)) {
+                        PlaylistHeaderCard(
+                            backdrop = backdrop,
+                            playlist = playlist,
+                            isLikedPlaylist = isLikedPlaylist,
+                            isMinePlaylist = isMinePlaylist,
+                            isSubscribedPlaylist = isSubscribedPlaylist,
+                            togglingSubscribe = togglingSubscribe,
+                            hasTracks = tracks.isNotEmpty(),
+                            isSidePane = false,
+                            onPlayAll = { onPlayTracks(tracks, 0, "正在播放 · ${playlist.name}") },
+                            onStartHeartMode = onStartHeartMode,
+                            onDeleteClick = { showDeleteConfirm = true },
+                            onToggleSubscribe = {
+                                if (!isLoggedIn) {
+                                    onRequireLogin()
+                                } else {
+                                    togglingSubscribe = true
+                                    scope.launch {
+                                        val res = repository.togglePlaylistSubscribe(playlist)
+                                        togglingSubscribe = false
+                                        res.onSuccess { subNow ->
+                                            onToast(if (subNow) "已收藏歌单「${playlist.name}」" else "已取消收藏歌单")
+                                        }.onFailure { err ->
+                                            onToast(err.message ?: "操作失败，请稍后重试")
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (isLikedPlaylist && !loading && tracks.isNotEmpty()) {
+                    item(key = "liked_search_bar") {
+                        LikedPlaylistSearchBar(
+                            filterQuery = filterQuery,
+                            onQueryChange = { filterQuery = it },
+                            matchedCount = displayedEntries.size,
+                            totalCount = tracks.size,
+                            modifier = Modifier.padding(bottom = 14.dp)
+                        )
+                    }
+                }
+
+                playlistTrackListItems(
+                    loading = loading,
+                    tracks = tracks,
+                    displayedEntries = displayedEntries,
+                    isMinePlaylist = isMinePlaylist,
+                    trimmedQuery = trimmedQuery,
+                    playlistName = playlist.name,
+                    currentTrackId = currentTrackId,
+                    downloadedIds = downloadedIds,
+                    colors = colors,
+                    onClearQuery = { filterQuery = "" },
+                    onPlayTracks = onPlayTracks,
+                    onTrackMoreClick = onTrackMoreClick
+                )
             }
-        } else if (tracks.isEmpty()) {
-            item(key = "empty") {
+        }
+    }
+}
+
+@Composable
+private fun PlaylistHeaderCard(
+    backdrop: Backdrop,
+    playlist: Playlist,
+    isLikedPlaylist: Boolean,
+    isMinePlaylist: Boolean,
+    isSubscribedPlaylist: Boolean,
+    togglingSubscribe: Boolean,
+    hasTracks: Boolean,
+    isSidePane: Boolean,
+    onPlayAll: () -> Unit,
+    onStartHeartMode: () -> Unit,
+    onDeleteClick: () -> Unit,
+    onToggleSubscribe: () -> Unit
+) {
+    val colors = LocalCloudPulseColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(colors.contentSurface)
+            .padding(if (isSidePane) 20.dp else 16.dp),
+        horizontalAlignment = if (isSidePane) Alignment.CenterHorizontally else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (isSidePane) {
+            if (isLikedPlaylist) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(colors.contentSurface)
-                        .padding(vertical = 36.dp, horizontal = 20.dp),
+                        .size(164.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFFF43F5E), Color(0xFF9333EA)))),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (isMinePlaylist) "歌单还没有歌曲，可在任意单曲「更多」中收藏进来" else "暂无曲目",
-                        color = colors.fgMuted,
-                        fontSize = 13.sp
-                    )
+                    Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(64.dp))
                 }
-            }
-        } else if (displayedEntries.isEmpty()) {
-            item(key = "filter_empty") {
-                Column(
+            } else {
+                AsyncImage(
+                    model = sizedImageUrl(playlist.coverUrl, 480),
+                    contentDescription = playlist.name,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(colors.contentSurface)
-                        .padding(vertical = 32.dp, horizontal = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "未找到包含「$trimmedQuery」的歌曲",
-                        color = colors.fgMuted,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "清空筛选",
-                        color = colors.fg,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.contentActive)
-                            .clickable { filterQuery = "" }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
-                }
+                        .size(164.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                )
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isLikedPlaylist) "我喜欢的音乐" else playlist.name,
+                    color = colors.fg,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                Text("by ${playlist.creatorName}", color = colors.fgSecondary, fontSize = 12.5.sp)
             }
         } else {
-            val lastIdx = displayedEntries.lastIndex
-            itemsIndexed(
-                items = displayedEntries,
-                key = { _, entry -> "${entry.second.id}_${entry.first}" }
-            ) { idx, (originalIdx, track) ->
-                val itemShape = when {
-                    lastIdx == 0 -> RoundedCornerShape(26.dp)
-                    idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-                    idx == lastIdx -> RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
-                    else -> RoundedCornerShape(0.dp)
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(itemShape)
-                        .background(colors.contentSurface)
-                        .padding(
-                            start = 8.dp,
-                            end = 8.dp,
-                            top = if (idx == 0) 8.dp else 1.dp,
-                            bottom = if (idx == lastIdx) 8.dp else 1.dp
-                        )
-                ) {
-                    TrackRowItem(
-                        track = track,
-                        isCurrent = track.id == currentTrackId,
-                        isDownloaded = downloadedIds.contains(track.id),
-                        onClick = { onPlayTracks(tracks, originalIdx, "正在播放 · ${playlist.name}") },
-                        onMoreClick = { onTrackMoreClick(track) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isLikedPlaylist) {
+                    Box(
+                        modifier = Modifier
+                            .size(92.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Brush.linearGradient(listOf(Color(0xFFF43F5E), Color(0xFF9333EA)))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(42.dp))
+                    }
+                } else {
+                    AsyncImage(
+                        model = sizedImageUrl(playlist.coverUrl, 360),
+                        contentDescription = playlist.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(92.dp)
+                            .clip(RoundedCornerShape(22.dp))
                     )
                 }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isLikedPlaylist) "我喜欢的音乐" else playlist.name,
+                        color = colors.fg,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text("by ${playlist.creatorName}", color = colors.fgSecondary, fontSize = 12.5.sp)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .background(colors.primaryBtnBg)
+                    .clickable(enabled = hasTracks, onClick = onPlayAll)
+                    .padding(vertical = 11.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = colors.primaryBtnFg, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("播放全部", color = colors.primaryBtnFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            if (isLikedPlaylist) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
+                        .clip(CircleShape)
+                        .clickable(onClick = onStartHeartMode)
+                        .padding(vertical = 11.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Favorite, null, tint = colors.accentRose, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("开启心动模式", color = colors.accentRose, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else if (isMinePlaylist) {
+                Row(
+                    modifier = Modifier
+                        .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDeleteClick)
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, null, tint = colors.accentRose, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("删除歌单", color = colors.accentRose, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .liquidGlass(backdrop = backdrop, shape = CircleShape, blurRadiusPx = 14f, refractionHeightPx = 14f, refractionAmountPx = 28f)
+                        .clip(CircleShape)
+                        .clickable(enabled = !togglingSubscribe, onClick = onToggleSubscribe)
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val subTint = if (isSubscribedPlaylist) colors.accentRose else colors.fg
+                    Icon(
+                        imageVector = if (isSubscribedPlaylist) Icons.Rounded.Check else Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = subTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (isSubscribedPlaylist) "已收藏" else "收藏歌单",
+                        color = subTint,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LikedPlaylistSearchBar(
+    filterQuery: String,
+    onQueryChange: (String) -> Unit,
+    matchedCount: Int,
+    totalCount: Int,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCloudPulseColors.current
+    val trimmedQuery = filterQuery.trim()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(colors.contentSurface)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = "搜索",
+            tint = colors.fgMuted,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            if (filterQuery.isEmpty()) {
+                Text(
+                    text = "搜索我喜欢的歌名、歌手或专辑",
+                    color = colors.fgMuted,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = filterQuery,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(color = colors.fg, fontSize = 13.5.sp),
+                cursorBrush = SolidColor(colors.fg),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (trimmedQuery.isNotEmpty()) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "$matchedCount/$totalCount",
+                color = colors.fgMuted,
+                fontSize = 11.5.sp
+            )
+        }
+        if (filterQuery.isNotEmpty()) {
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "清除搜索",
+                tint = colors.fgSecondary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .clickable { onQueryChange("") }
+            )
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.playlistTrackListItems(
+    loading: Boolean,
+    tracks: List<Track>,
+    displayedEntries: List<Pair<Int, Track>>,
+    isMinePlaylist: Boolean,
+    trimmedQuery: String,
+    playlistName: String,
+    currentTrackId: Long?,
+    downloadedIds: Set<Long>,
+    colors: com.cloudpulse.music.ui.theme.CloudPulseColors,
+    onClearQuery: () -> Unit,
+    onPlayTracks: (List<Track>, Int, String) -> Unit,
+    onTrackMoreClick: (Track) -> Unit
+) {
+    if (loading) {
+        item(key = "loading") {
+            Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = colors.fg, strokeWidth = 2.dp)
+            }
+        }
+    } else if (tracks.isEmpty()) {
+        item(key = "empty") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colors.contentSurface)
+                    .padding(vertical = 36.dp, horizontal = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isMinePlaylist) "歌单还没有歌曲，可在任意单曲「更多」中收藏进来" else "暂无曲目",
+                    color = colors.fgMuted,
+                    fontSize = 13.sp
+                )
+            }
+        }
+    } else if (displayedEntries.isEmpty()) {
+        item(key = "filter_empty") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colors.contentSurface)
+                    .padding(vertical = 32.dp, horizontal = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "未找到包含「$trimmedQuery」的歌曲",
+                    color = colors.fgMuted,
+                    fontSize = 13.sp
+                )
+                Text(
+                    text = "清空筛选",
+                    color = colors.fg,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.contentActive)
+                        .clickable(onClick = onClearQuery)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+        }
+    } else {
+        val lastIdx = displayedEntries.lastIndex
+        itemsIndexed(
+            items = displayedEntries,
+            key = { _, entry -> "${entry.second.id}_${entry.first}" }
+        ) { idx, (originalIdx, track) ->
+            val itemShape = when {
+                lastIdx == 0 -> RoundedCornerShape(26.dp)
+                idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                idx == lastIdx -> RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
+                else -> RoundedCornerShape(0.dp)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(itemShape)
+                    .background(colors.contentSurface)
+                    .padding(
+                        start = 8.dp,
+                        end = 8.dp,
+                        top = if (idx == 0) 8.dp else 1.dp,
+                        bottom = if (idx == lastIdx) 8.dp else 1.dp
+                    )
+            ) {
+                TrackRowItem(
+                    track = track,
+                    isCurrent = track.id == currentTrackId,
+                    isDownloaded = downloadedIds.contains(track.id),
+                    onClick = { onPlayTracks(tracks, originalIdx, "正在播放 · $playlistName") },
+                    onMoreClick = { onTrackMoreClick(track) }
+                )
             }
         }
     }
@@ -910,6 +1312,7 @@ fun ListeningStatsScreen(
     onTrackMoreClick: (Track) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
+    val adaptive = LocalAdaptiveLayout.current
     val profile by repository.userProfile.collectAsState()
     val todaySec by repository.observeTodayListenSeconds().collectAsState(initial = 0L)
     val recentPlays by repository.observeRecentPlays().collectAsState(initial = emptyList())
@@ -942,9 +1345,15 @@ fun ListeningStatsScreen(
     }
     val shownRanks = remember(trackList) { trackList.take(30) }
 
+    AdaptiveCenteredPage(maxWidth = 840.dp) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 180.dp)
+        contentPadding = PaddingValues(
+            start = adaptive.screenHorizontalPadding,
+            end = adaptive.screenHorizontalPadding,
+            top = 10.dp,
+            bottom = adaptive.listBottomPadding
+        )
     ) {
         item(key = "stats_back") { Box(Modifier.padding(bottom = 18.dp)) { BackGlassButton(backdrop = backdrop, label = "音乐库", onClick = onBack) } }
         item(key = "stats_title") { Text("听歌信息与时长", color = colors.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 18.dp)) }
@@ -1056,6 +1465,7 @@ fun ListeningStatsScreen(
             }
         }
     }
+    }
 }
 
 /**
@@ -1072,6 +1482,7 @@ fun RecentPlaysScreen(
     onTrackMoreClick: (Track) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
+    val adaptive = LocalAdaptiveLayout.current
     val scope = rememberCoroutineScope()
     val profile by repository.userProfile.collectAsState()
     val recentEntities by repository.observeRecentPlays().collectAsState(initial = emptyList())
@@ -1086,11 +1497,17 @@ fun RecentPlaysScreen(
         }
     }
 
+    AdaptiveCenteredPage(maxWidth = 840.dp) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 180.dp)
+        contentPadding = PaddingValues(
+            start = adaptive.screenHorizontalPadding,
+            end = adaptive.screenHorizontalPadding,
+            top = 10.dp,
+            bottom = adaptive.listBottomPadding
+        )
     ) {
         item(key = "recent_top") {
             Row(
@@ -1276,6 +1693,7 @@ fun RecentPlaysScreen(
             }
         }
     }
+    }
 }
 
 /**
@@ -1290,12 +1708,19 @@ fun DownloadsScreen(
     onPlayTracks: (List<Track>, Int, String) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
+    val adaptive = LocalAdaptiveLayout.current
     val scope = rememberCoroutineScope()
     val downloads by repository.observeDownloads().collectAsState(initial = emptyList())
 
+    AdaptiveCenteredPage(maxWidth = 840.dp) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 180.dp)
+        contentPadding = PaddingValues(
+            start = adaptive.screenHorizontalPadding,
+            end = adaptive.screenHorizontalPadding,
+            top = 10.dp,
+            bottom = adaptive.listBottomPadding
+        )
     ) {
         item(key = "dl_back") { Box(Modifier.padding(bottom = 18.dp)) { BackGlassButton(backdrop = backdrop, label = "音乐库", onClick = onBack) } }
         item(key = "dl_title") { Text("已下载 · 离线音乐", color = colors.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 18.dp)) }
@@ -1357,6 +1782,7 @@ fun DownloadsScreen(
             }
         }
     }
+    }
 }
 
 /**
@@ -1370,13 +1796,23 @@ fun SettingsScreen(
     repository: MusicRepository,
     preferences: UserPreferences,
     equalizerProcessor: EqualizerAudioProcessor,
+    soundEffectProcessor: SoundEffectAudioProcessor,
+    impulseResponseStore: ImpulseResponseStore,
+    customBackgroundStore: CustomBackgroundStore,
+    customBackgroundConfig: CustomBackgroundConfig,
+    customBackgrounds: List<CustomBackgroundItem>,
+    fluidColors: FluidColors,
     themeMode: GlassThemeMode,
     audioQuality: AudioQuality,
+    reopenBackgroundSheetNonce: Int = 0,
+    onOpenPositionEditor: (CustomBackgroundItem) -> Unit = {},
+    onPreviewBackgroundConfig: (CustomBackgroundConfig?) -> Unit,
     onBack: () -> Unit,
     onOpenLogin: () -> Unit,
     onToast: (String) -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
+    val adaptive = LocalAdaptiveLayout.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val profile by repository.userProfile.collectAsState()
@@ -1388,15 +1824,110 @@ fun SettingsScreen(
     var showGistDialog by remember { mutableStateOf(false) }
     var syncingGist by remember { mutableStateOf(false) }
     val eqConfig by preferences.equalizerConfig.collectAsState(initial = EqualizerConfig())
+    val soundEffectConfig by preferences.soundEffectConfig.collectAsState(initial = SoundEffectConfig())
+    val customImpulses by preferences.customImpulses.collectAsState(initial = emptyList())
     var showEqualizerSheet by remember { mutableStateOf(false) }
+    var showBackgroundSheet by rememberSaveable { mutableStateOf(false) }
+    var importingBackground by remember { mutableStateOf(false) }
+    var backgroundStatusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    LaunchedEffect(reopenBackgroundSheetNonce) {
+        if (reopenBackgroundSheetNonce > 0) {
+            showBackgroundSheet = true
+        }
+    }
+
+    fun handlePickedBackgroundUri(uri: Uri?) {
+        if (uri == null) return
+        importingBackground = true
+        backgroundStatusBanner = false to "正在导入并处理所选背景…"
+        scope.launch {
+            val res = customBackgroundStore.importFromUri(uri)
+            importingBackground = false
+            res.onSuccess { item ->
+                preferences.addCustomBackground(item, selectImmediately = true)
+                onPreviewBackgroundConfig(customBackgroundConfig.copy(selectedId = item.id))
+                val okMsg = "已导入并应用「${item.name}」"
+                backgroundStatusBanner = false to okMsg
+                onToast(okMsg)
+            }.onFailure { err ->
+                val errMsg = err.message ?: "导入背景失败，请更换图片或视频重试"
+                backgroundStatusBanner = true to errMsg
+                onToast(errMsg)
+            }
+        }
+    }
+
+    val openBackgroundDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        handlePickedBackgroundUri(uri)
+    }
+
+    val getBackgroundContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        handlePickedBackgroundUri(uri)
+    }
+
+    val pickVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        handlePickedBackgroundUri(uri)
+    }
+
+    fun launchGalleryBackgroundPicker() {
+        runCatching {
+            pickVisualMediaLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+            )
+        }.onFailure {
+            runCatching { getBackgroundContentLauncher.launch("image/*") }
+                .onFailure {
+                    runCatching { openBackgroundDocumentLauncher.launch(arrayOf("*/*")) }
+                        .onFailure { err ->
+                            val msg = "无法打开系统相册：${err.message ?: "请尝试点击「文件」导入"}"
+                            backgroundStatusBanner = true to msg
+                            onToast(msg)
+                        }
+                }
+        }
+    }
+
+    fun launchFileBackgroundPicker() {
+        runCatching {
+            // 放开 MIME 限制为 */*，避免部分国产文件管理器过滤隐藏相册图片或动图
+            openBackgroundDocumentLauncher.launch(arrayOf("*/*"))
+        }.onFailure {
+            runCatching { getBackgroundContentLauncher.launch("*/*") }
+                .onFailure { err ->
+                    val msg = "无法打开系统文件选择器：${err.message ?: "请稍后重试"}"
+                    backgroundStatusBanner = true to msg
+                    onToast(msg)
+                }
+        }
+    }
+
+    val activeCustomBg = remember(customBackgroundConfig.selectedId, customBackgrounds) {
+        customBackgroundConfig.selectedId?.let { id -> customBackgrounds.firstOrNull { it.id == id } }
+    }
+    val activeCustomBgThumb = remember(activeCustomBg) {
+        activeCustomBg?.let { customBackgroundStore.resolveThumbnailFile(it) }
+    }
     var cacheBytes by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         cacheBytes = withContext(Dispatchers.IO) { repository.downloadManager.computeCacheBytes() }
     }
 
+    AdaptiveCenteredPage(maxWidth = 840.dp) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 180.dp),
+        contentPadding = PaddingValues(
+            start = adaptive.screenHorizontalPadding,
+            end = adaptive.screenHorizontalPadding,
+            top = 10.dp,
+            bottom = adaptive.listBottomPadding
+        ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         item { BackGlassButton(backdrop = backdrop, label = "返回", onClick = onBack) }
@@ -1434,6 +1965,67 @@ fun SettingsScreen(
                                     .padding(horizontal = 12.dp, vertical = 5.dp)
                             )
                         }
+                    }
+                }
+
+                Box(Modifier.fillMaxWidth().height(0.7.dp).background(colors.hairline))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showBackgroundSheet = true }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("自定义背景", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (activeCustomBg != null) {
+                                "${activeCustomBg.mediaType.badge} · ${activeCustomBg.name}（模糊 ${(customBackgroundConfig.blurProgress * 100).toInt()}%）"
+                            } else {
+                                "默认专辑封面流体（支持图片 / 动图 / 视频）"
+                            },
+                            color = colors.fgSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(fluidColors.primary, fluidColors.secondary, fluidColors.accent)
+                                    )
+                                )
+                        ) {
+                            if (activeCustomBgThumb != null) {
+                                AsyncImage(
+                                    model = activeCustomBgThumb,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (activeCustomBg != null) "调整" else "设置",
+                            color = colors.primaryBtnFg,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.primaryBtnBg)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
                 }
 
@@ -1477,21 +2069,34 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val activeCustomName = remember(soundEffectConfig.selectedImpulseId, customImpulses) {
+                        if (soundEffectConfig.selectedImpulseId.startsWith(CustomImpulseItem.CUSTOM_IMPULSE_PREFIX)) {
+                            val rawId = soundEffectConfig.selectedImpulseId.removePrefix(CustomImpulseItem.CUSTOM_IMPULSE_PREFIX)
+                            customImpulses.firstOrNull { it.id == rawId }?.name
+                        } else {
+                            null
+                        }
+                    }
+                    val combinedSummary = buildList {
+                        if (soundEffectConfig.enabled) add(soundEffectConfig.statusSummary(activeCustomName))
+                        if (eqConfig.enabled) add("EQ · ${eqConfig.preset.label}")
+                    }.ifEmpty { listOf("已关闭（原声直通）") }.joinToString(" · ")
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("均衡器与音效", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text(eqConfig.statusSummary, color = colors.fgSecondary, fontSize = 12.sp)
+                            Text("音效与均衡器", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(combinedSummary, color = colors.fgSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Row(
                             modifier = Modifier.clip(CircleShape).background(colors.contentActive).padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             listOf(true to "开启", false to "关闭").forEach { (enabled, label) ->
-                                val act = eqConfig.enabled == enabled
+                                val act = soundEffectConfig.enabled == enabled
                                 Text(
                                     text = label,
                                     color = if (act) colors.primaryBtnFg else colors.fgSecondary,
@@ -1501,9 +2106,23 @@ fun SettingsScreen(
                                         .clip(CircleShape)
                                         .background(if (act) colors.primaryBtnBg else Color.Transparent)
                                         .clickable {
-                                            equalizerProcessor.updateConfig(eqConfig.copy(enabled = enabled))
-                                            scope.launch { preferences.setEqualizerEnabled(enabled) }
-                                            onToast(if (enabled) "均衡器已开启（${eqConfig.preset.label}）" else "均衡器已关闭")
+                                            val next = if (enabled && !soundEffectConfig.copy(enabled = true).isEffectivelyActive) {
+                                                SoundEffectScene.STUDIO.toConfig(soundEffectConfig.selectedImpulseId)
+                                            } else {
+                                                soundEffectConfig.copy(enabled = enabled)
+                                            }
+                                            soundEffectProcessor.updateConfig(next)
+                                            scope.launch {
+                                                if (next.enabled && next.reverbMode == ReverbEngineMode.CONVOLUTION) {
+                                                    impulseResponseStore.loadImpulse(
+                                                        impulseId = next.selectedImpulseId,
+                                                        targetSampleRate = soundEffectProcessor.currentSampleRate(),
+                                                        customItems = customImpulses
+                                                    )?.let { soundEffectProcessor.updateImpulseResponse(next.selectedImpulseId, it) }
+                                                }
+                                                preferences.saveSoundEffectConfig(next)
+                                            }
+                                            onToast(if (enabled) "空间音效已开启（${next.shortLabel(activeCustomName)}）" else "空间音效已关闭")
                                         }
                                         .padding(horizontal = 12.dp, vertical = 5.dp)
                                 )
@@ -1516,35 +2135,45 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        EqualizerPreset.entries
-                            .filter { it != EqualizerPreset.CUSTOM || eqConfig.preset == EqualizerPreset.CUSTOM }
-                            .forEach { preset ->
-                                val act = eqConfig.enabled && eqConfig.preset == preset
-                                Text(
-                                    text = preset.label,
-                                    color = if (act) colors.primaryBtnFg else colors.fgSecondary,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (act) colors.primaryBtnBg else colors.contentActive)
-                                        .clickable {
-                                            val nextGains = if (preset == EqualizerPreset.CUSTOM) {
-                                                eqConfig.normalizedGains()
-                                            } else {
-                                                preset.gainsDb
+                        listOf(
+                            SoundEffectScene.STUDIO,
+                            SoundEffectScene.SURROUND_3D,
+                            SoundEffectScene.ROTATE_8D,
+                            SoundEffectScene.LIVEHOUSE,
+                            SoundEffectScene.CONCERT_HALL,
+                            SoundEffectScene.VINYL_TUBE,
+                            SoundEffectScene.EAR_CARE,
+                            SoundEffectScene.SUPER_BASS
+                        ).forEach { scene ->
+                            val act = soundEffectConfig.enabled && soundEffectConfig.scene == scene
+                            Text(
+                                text = scene.label,
+                                color = if (act) colors.primaryBtnFg else colors.fgSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (act) colors.primaryBtnBg else colors.contentActive)
+                                    .clickable {
+                                        val next = scene.toConfig(soundEffectConfig.selectedImpulseId)
+                                        soundEffectProcessor.updateConfig(next)
+                                        scope.launch {
+                                            if (next.reverbMode == ReverbEngineMode.CONVOLUTION) {
+                                                impulseResponseStore.loadImpulse(
+                                                    impulseId = next.selectedImpulseId,
+                                                    targetSampleRate = soundEffectProcessor.currentSampleRate(),
+                                                    customItems = customImpulses
+                                                )?.let { soundEffectProcessor.updateImpulseResponse(next.selectedImpulseId, it) }
                                             }
-                                            equalizerProcessor.updateConfig(
-                                                EqualizerConfig(enabled = true, preset = preset, bandGainsDb = nextGains)
-                                            )
-                                            scope.launch { preferences.selectEqualizerPreset(preset) }
-                                            onToast("均衡器已切换为：${preset.label}")
+                                            preferences.saveSoundEffectConfig(next)
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                                )
-                            }
+                                        onToast("音效已切换为：${scene.label}")
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
                     }
 
                     Row(
@@ -1557,8 +2186,8 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("自定义 5 段调音", color = colors.fg, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text("查看曲线与滑块 ›", color = colors.fgSecondary, fontSize = 12.sp)
+                        Text("打开音效中心（脉冲卷积 / 3D / EQ）", color = colors.fg, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("进入调校 ›", color = colors.fgSecondary, fontSize = 12.sp)
                     }
                 }
 
@@ -1680,7 +2309,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("GitHub Gist 云同步", color = colors.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             val statusText = when {
-                                !gistConfig.isConfigured -> "同步本地红心歌曲（下架灰歌），换机不丢"
+                                !gistConfig.isConfigured -> "同步本地红心、B站换源与屏蔽记录，换机不丢"
                                 gistConfig.lastSyncAtMs > 0L -> {
                                     val shortId = gistConfig.gistId.take(8).ifBlank { "自动分配" }
                                     "已绑定 ($shortId) · 上次同步 ${formatSyncTimestamp(gistConfig.lastSyncAtMs)}"
@@ -1705,7 +2334,7 @@ fun SettingsScreen(
                                                 val res = repository.syncWithGist()
                                                 syncingGist = false
                                                 res.onSuccess { s ->
-                                                    onToast("Gist 同步完成：共 ${s.localLikedCount} 首本地红心")
+                                                    onToast("Gist 同步完成：${s.localLikedCount} 首红心 · ${s.fallbackMappingCount} 条换源 · ${s.blockedSourceCount} 条屏蔽")
                                                 }.onFailure { err ->
                                                     onToast("同步失败：${err.message ?: "请检查网络或 Token"}")
                                                 }
@@ -1854,6 +2483,7 @@ fun SettingsScreen(
             }
         }
     }
+    }
 
     if (showGistDialog) {
         var tokenInput by remember(gistConfig.token) { mutableStateOf(gistConfig.token) }
@@ -1944,7 +2574,7 @@ fun SettingsScreen(
                             syncingGist = false
                             res.onSuccess { s ->
                                 showGistDialog = false
-                                onToast("已绑定并同步：共 ${s.localLikedCount} 首本地红心")
+                                onToast("已绑定并同步：${s.localLikedCount} 首红心 · ${s.fallbackMappingCount} 条换源 · ${s.blockedSourceCount} 条屏蔽")
                             }.onFailure { err ->
                                 onToast("同步失败：${err.message ?: "请检查 Token 权限"}")
                             }
@@ -1971,6 +2601,7 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { showEqualizerSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            sheetMaxWidth = adaptive.sheetMaxWidth,
             containerColor = sheetBg,
             contentColor = colors.fg
         ) {
@@ -1981,6 +2612,8 @@ fun SettingsScreen(
             ) {
                 ConnectedEqualizerPanel(
                     config = eqConfig,
+                    soundEffectConfig = soundEffectConfig,
+                    customImpulses = customImpulses,
                     colors = EqualizerPanelColors(
                         fg = colors.fg,
                         fgSecondary = colors.fgSecondary,
@@ -1994,10 +2627,37 @@ fun SettingsScreen(
                     ),
                     preferences = preferences,
                     equalizerProcessor = equalizerProcessor,
+                    soundEffectProcessor = soundEffectProcessor,
+                    impulseResponseStore = impulseResponseStore,
                     onToast = onToast
                 )
             }
         }
+    }
+
+    if (showBackgroundSheet) {
+        CustomBackgroundSheet(
+            config = customBackgroundConfig,
+            items = customBackgrounds,
+            fluidColors = fluidColors,
+            store = customBackgroundStore,
+            preferences = preferences,
+            importing = importingBackground,
+            statusBanner = backgroundStatusBanner,
+            onClearStatusBanner = { backgroundStatusBanner = null },
+            onPickFromGallery = { launchGalleryBackgroundPicker() },
+            onPickFromFiles = { launchFileBackgroundPicker() },
+            onAdjustPosition = { item ->
+                showBackgroundSheet = false
+                onOpenPositionEditor(item)
+            },
+            onPreviewConfigChange = onPreviewBackgroundConfig,
+            onDismiss = {
+                showBackgroundSheet = false
+                backgroundStatusBanner = null
+            },
+            onToast = onToast
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 package com.cloudpulse.music.data.fallback
 
+import com.cloudpulse.music.data.local.BlockedFallbackSourceEntity
 import com.cloudpulse.music.data.local.FallbackMappingEntity
 import com.cloudpulse.music.data.local.MusicDao
 import com.cloudpulse.music.data.model.AudioSourceProvider
@@ -10,9 +11,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 客户端无感备用音源调度器：
- * 1. 优先复用 Room 记忆的 (trackId -> bvid/cid) 映射与 45 分钟内存直链缓存；
- * 2. 未命中时直连 B站搜索并交由 OriginalTrackMatcher 原唱打分过滤；
- * 3. 为播放页「换源弹窗」提供候选检索、手动绑定与清除重置能力。
+ * 1. 优先复用 Room 记忆的 (trackId / 同歌签名 -> bvid/cid) 映射与 45 分钟内存直链缓存；
+ * 2. 自动与手动搜索均过滤用户已屏蔽的 B站音源（bvid）；
+ * 3. 为播放页「换源弹窗」提供候选检索、手动绑定、一键屏蔽/恢复与清除重置能力。
  */
 class AudioFallbackResolver(
     private val bilibiliClient: BilibiliAudioClient,
@@ -26,35 +27,61 @@ class AudioFallbackResolver(
     companion object {
         private const val STREAM_CACHE_TTL_MS = 45L * 60L * 1000L
         private const val MANUAL_CANDIDATE_LIMIT = 12
+
+        /**
+         * 生成曲目规范化签名（完整歌名 + 主歌手），保留括号内 Live/伴奏/Remix 等版本差异词，
+         * 用于同歌不同网易云 trackId 场景复用用户手动选定的 B站播放源。
+         */
+        fun buildTrackSignature(track: Track): String {
+            val normTitle = OriginalTrackMatcher.normalizeText(track.title)
+            if (normTitle.isBlank()) return ""
+            val primaryArtist = track.artists.firstOrNull()?.name?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: track.artist.split("/", "、", ",").firstOrNull()?.trim().orEmpty()
+            val normArtist = OriginalTrackMatcher.normalizeText(primaryArtist)
+            return if (normArtist.isNotEmpty()) "$normTitle|$normArtist" else normTitle
+        }
     }
 
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
 
     suspend fun resolveFallback(track: Track, forceRefresh: Boolean = false): TrackUrlInfo? {
-        // 1. 优先查 Room 已有映射
-        val existing = dao.getFallbackMapping(track.id)
+        val blockedIds = dao.getAllBlockedExternalIds().toHashSet()
+        val signature = buildTrackSignature(track)
+
+        // 1. 优先查 Room 已有映射（先精确查 trackId，再按同歌签名兜底查手动绑定）
+        val existing = findUsableMapping(track, signature, blockedIds)
         if (existing != null && existing.provider == AudioSourceProvider.BILIBILI.name) {
-            val cid = if (existing.cid > 0L) existing.cid else bilibiliClient.fetchPrimaryCid(existing.externalId)
-            if (cid > 0L) {
-                val stream = fetchStreamWithCache(existing.externalId, cid, forceRefresh)
-                if (stream != null) {
-                    if (existing.cid != cid) {
-                        dao.upsertFallbackMapping(existing.copy(cid = cid, updatedAt = System.currentTimeMillis()))
-                    }
-                    return toTrackUrlInfo(
-                        stream = stream,
-                        bvid = existing.externalId,
-                        matchedTitle = existing.matchedTitle
+            val resolved = fetchStreamWithCidRecovery(existing.externalId, existing.cid, forceRefresh)
+            if (resolved != null) {
+                val (resolvedCid, stream) = resolved
+                val needPersist = existing.trackId != track.id ||
+                    existing.cid != resolvedCid ||
+                    (signature.isNotEmpty() && existing.trackSignature != signature)
+                if (needPersist) {
+                    dao.upsertFallbackMapping(
+                        existing.copy(
+                            trackId = track.id,
+                            cid = resolvedCid,
+                            trackSignature = signature.ifEmpty { existing.trackSignature },
+                            updatedAt = System.currentTimeMillis()
+                        )
                     )
                 }
+                return toTrackUrlInfo(
+                    stream = stream,
+                    bvid = existing.externalId,
+                    matchedTitle = existing.matchedTitle
+                )
             }
             // 若旧自动映射已失效（视频下架等），自动重新搜索；手动绑定则不擅自覆盖
             if (existing.isManual) return null
         }
 
-        // 2. 搜索 B 站并按原唱打分选取最佳候选
+        // 2. 搜索 B 站，过滤掉已屏蔽视频，按原唱打分选取最佳候选
         val keyword = buildSearchKeyword(track)
         val rawCandidates = bilibiliClient.searchCandidates(keyword)
+            .filterNot { it.externalId in blockedIds }
         val best = OriginalTrackMatcher.pickBest(track, rawCandidates) ?: return null
         val cid = bilibiliClient.fetchPrimaryCid(best.externalId)
         if (cid <= 0L) return null
@@ -70,7 +97,8 @@ class AudioFallbackResolver(
                 matchedAuthor = best.author,
                 durationMs = best.durationMs,
                 isManual = false,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                trackSignature = signature
             )
         )
 
@@ -82,12 +110,14 @@ class AudioFallbackResolver(
     }
 
     suspend fun searchCandidates(track: Track): List<FallbackCandidate> {
+        val blockedIds = dao.getAllBlockedExternalIds().toHashSet()
         val keyword = buildSearchKeyword(track)
         val raw = bilibiliClient.searchCandidates(keyword)
+            .filterNot { it.externalId in blockedIds }
         return OriginalTrackMatcher.rankCandidates(track, raw).take(MANUAL_CANDIDATE_LIMIT)
     }
 
-    suspend fun bindManualCandidate(trackId: Long, candidate: FallbackCandidate): TrackUrlInfo? {
+    suspend fun bindManualCandidate(track: Track, candidate: FallbackCandidate): TrackUrlInfo? {
         val cid = if (candidate.cid > 0L) {
             candidate.cid
         } else {
@@ -96,9 +126,12 @@ class AudioFallbackResolver(
         if (cid <= 0L) return null
         val stream = fetchStreamWithCache(candidate.externalId, cid, forceRefresh = true) ?: return null
 
+        // 若该视频之前被屏蔽过，用户主动点选时自动解除屏蔽
+        dao.deleteBlockedFallbackSource(candidate.externalId)
+
         dao.upsertFallbackMapping(
             FallbackMappingEntity(
-                trackId = trackId,
+                trackId = track.id,
                 provider = AudioSourceProvider.BILIBILI.name,
                 externalId = candidate.externalId,
                 cid = cid,
@@ -106,7 +139,8 @@ class AudioFallbackResolver(
                 matchedAuthor = candidate.author,
                 durationMs = candidate.durationMs,
                 isManual = true,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                trackSignature = buildTrackSignature(track)
             )
         )
 
@@ -120,12 +154,96 @@ class AudioFallbackResolver(
     suspend fun clearMapping(trackId: Long) {
         val existing = dao.getFallbackMapping(trackId)
         if (existing != null) {
-            streamCache.remove(streamKey(existing.externalId, existing.cid))
+            removeCachedStreamsForBvid(existing.externalId)
         }
         dao.deleteFallbackMapping(trackId)
     }
 
-    suspend fun getSavedMapping(trackId: Long): FallbackMappingEntity? = dao.getFallbackMapping(trackId)
+    /**
+     * 屏蔽不想要的 B站播放源；若当前曲目映射恰好绑定了该视频，一并清除并返回 true。
+     */
+    suspend fun blockCandidate(track: Track, candidate: FallbackCandidate): Boolean {
+        val bvid = candidate.externalId.trim()
+        if (bvid.isEmpty()) return false
+        val signature = buildTrackSignature(track)
+        dao.upsertBlockedFallbackSource(
+            BlockedFallbackSourceEntity(
+                externalId = bvid,
+                trackId = track.id,
+                trackSignature = signature,
+                title = candidate.title,
+                author = candidate.author,
+                blockedAt = System.currentTimeMillis()
+            )
+        )
+        removeCachedStreamsForBvid(bvid)
+
+        val existing = dao.getFallbackMapping(track.id)
+        if (existing != null && existing.externalId == bvid) {
+            dao.deleteFallbackMapping(track.id)
+            return true
+        }
+        return false
+    }
+
+    suspend fun unblockSource(externalId: String) {
+        val bvid = externalId.trim()
+        if (bvid.isNotEmpty()) {
+            dao.deleteBlockedFallbackSource(bvid)
+        }
+    }
+
+    suspend fun getBlockedSourcesForTrack(track: Track): List<BlockedFallbackSourceEntity> =
+        dao.getBlockedFallbackSourcesForTrack(track.id, buildTrackSignature(track))
+
+    suspend fun getSavedMapping(track: Track): FallbackMappingEntity? {
+        val blockedIds = dao.getAllBlockedExternalIds().toHashSet()
+        return findUsableMapping(track, buildTrackSignature(track), blockedIds)
+    }
+
+    suspend fun getSavedMapping(trackId: Long): FallbackMappingEntity? {
+        val existing = dao.getFallbackMapping(trackId) ?: return null
+        val blockedIds = dao.getAllBlockedExternalIds().toHashSet()
+        return existing.takeIf { it.externalId !in blockedIds }
+    }
+
+    private suspend fun findUsableMapping(
+        track: Track,
+        signature: String,
+        blockedIds: Set<String>
+    ): FallbackMappingEntity? {
+        val direct = dao.getFallbackMapping(track.id)
+        if (direct != null && direct.externalId !in blockedIds) {
+            return direct
+        }
+        if (signature.isNotEmpty()) {
+            val bySignature = dao.getManualFallbackMappingBySignature(signature)
+            if (bySignature != null && bySignature.externalId !in blockedIds) {
+                return bySignature
+            }
+        }
+        return null
+    }
+
+    /**
+     * 拉取 B站音频流并在旧 cid 失效时自动刷新最新 cid 重试一次。
+     */
+    private suspend fun fetchStreamWithCidRecovery(
+        bvid: String,
+        cachedCid: Long,
+        forceRefresh: Boolean
+    ): Pair<Long, BilibiliAudioStream>? {
+        if (cachedCid > 0L) {
+            val stream = fetchStreamWithCache(bvid, cachedCid, forceRefresh)
+            if (stream != null) return cachedCid to stream
+        }
+        val freshCid = bilibiliClient.fetchPrimaryCid(bvid)
+        if (freshCid <= 0L) return null
+        // 若 freshCid 与旧 cid 相同且刚才已经 forceRefresh 失败，避免无意义重复请求
+        if (freshCid == cachedCid && forceRefresh) return null
+        val stream = fetchStreamWithCache(bvid, freshCid, forceRefresh = true) ?: return null
+        return freshCid to stream
+    }
 
     private suspend fun fetchStreamWithCache(
         bvid: String,
@@ -142,6 +260,11 @@ class AudioFallbackResolver(
         val fresh = bilibiliClient.fetchAudioStream(bvid, cid) ?: return null
         streamCache[key] = CachedStream(fresh, System.currentTimeMillis())
         return fresh
+    }
+
+    private fun removeCachedStreamsForBvid(bvid: String) {
+        val prefix = "${bvid}_"
+        streamCache.keys.removeIf { it.startsWith(prefix) }
     }
 
     private fun buildSearchKeyword(track: Track): String {

@@ -4,6 +4,7 @@ import com.cloudpulse.music.data.api.NeteaseApiClient
 import com.cloudpulse.music.data.api.PersistentCookieJar
 import com.cloudpulse.music.data.fallback.AudioFallbackResolver
 import com.cloudpulse.music.data.fallback.OriginalTrackMatcher
+import com.cloudpulse.music.data.local.BlockedFallbackSourceEntity
 import com.cloudpulse.music.data.local.DailyListenStatEntity
 import com.cloudpulse.music.data.local.FallbackMappingEntity
 import com.cloudpulse.music.data.local.LocalLikedTrackEntity
@@ -986,8 +987,21 @@ class MusicRepository(
         fallbackOnTrial: Boolean = true,
         forceRefreshFallback: Boolean = false
     ): TrackUrlInfo {
-        val downloaded = dao.getDownload(track.id)
-        if (downloaded != null && File(downloaded.localPath).exists()) {
+        val downloaded = dao.getDownload(track.id)?.takeIf { File(it.localPath).exists() }
+        // 若用户对该曲目（或同歌签名）手动绑定了备用音源，优先尊重手动绑定（不受自动换源开关限制；晚于旧下载时也优先）
+        val savedManual = fallbackResolver?.getSavedMapping(track)?.takeIf { it.isManual }
+        val preferManualOverDownload = savedManual != null &&
+            (downloaded == null || savedManual.updatedAt > downloaded.downloadedAt)
+        var manualFallbackFailed = false
+        if (preferManualOverDownload) {
+            val manualInfo = fallbackResolver.resolveFallback(track, forceRefresh = forceRefreshFallback)
+            if (manualInfo != null && !manualInfo.url.isNullOrBlank()) {
+                return manualInfo
+            }
+            manualFallbackFailed = true
+        }
+
+        if (downloaded != null) {
             return TrackUrlInfo(
                 url = File(downloaded.localPath).toURI().toString(),
                 isTrial = false,
@@ -997,18 +1011,10 @@ class MusicRepository(
                 sourceLabel = AudioSourceProvider.LOCAL.shortLabel
             )
         }
-        // 若用户对该曲目手动绑定了备用音源，优先尊重手动绑定
-        val savedManual = fallbackResolver?.getSavedMapping(track.id)?.takeIf { it.isManual }
-        if (enableFallback && savedManual != null) {
-            val manualInfo = fallbackResolver.resolveFallback(track, forceRefresh = forceRefreshFallback)
-            if (manualInfo != null && !manualInfo.url.isNullOrBlank()) {
-                return manualInfo
-            }
-        }
 
         val netease = api.getTrackUrl(track.id, quality)
         val needFallback = netease.url.isNullOrBlank() || (netease.isTrial && fallbackOnTrial)
-        if (enableFallback && needFallback && fallbackResolver != null) {
+        if (enableFallback && needFallback && !manualFallbackFailed && fallbackResolver != null) {
             val fallback = fallbackResolver.resolveFallback(track, forceRefresh = forceRefreshFallback)
             if (fallback != null && !fallback.url.isNullOrBlank()) {
                 return fallback
@@ -1020,12 +1026,45 @@ class MusicRepository(
     suspend fun searchFallbackCandidates(track: Track): List<FallbackCandidate> =
         fallbackResolver?.searchCandidates(track).orEmpty()
 
-    suspend fun selectFallbackCandidate(trackId: Long, candidate: FallbackCandidate): TrackUrlInfo? =
-        fallbackResolver?.bindManualCandidate(trackId, candidate)
+    suspend fun selectFallbackCandidate(track: Track, candidate: FallbackCandidate): TrackUrlInfo? {
+        val wasBlocked = dao.getAllBlockedExternalIds().contains(candidate.externalId)
+        val bound = fallbackResolver?.bindManualCandidate(track, candidate) ?: return null
+        preferences?.unmarkFallbackDeleted(track.id)
+        if (wasBlocked) {
+            preferences?.markBlockedSourceDeleted(candidate.externalId)
+        }
+        triggerSilentGistSync()
+        return bound
+    }
 
     suspend fun clearFallbackMapping(trackId: Long) {
         fallbackResolver?.clearMapping(trackId)
+        preferences?.markFallbackDeleted(trackId)
+        triggerSilentGistSync()
     }
+
+    /** 屏蔽不想要的 B站音源；若清除了当前曲目的已绑定映射则返回 true。 */
+    suspend fun blockFallbackCandidate(track: Track, candidate: FallbackCandidate): Boolean {
+        val clearedCurrent = fallbackResolver?.blockCandidate(track, candidate) == true
+        preferences?.unmarkBlockedSourceDeleted(candidate.externalId)
+        if (clearedCurrent) {
+            preferences?.markFallbackDeleted(track.id)
+        }
+        triggerSilentGistSync()
+        return clearedCurrent
+    }
+
+    suspend fun unblockFallbackSource(externalId: String) {
+        fallbackResolver?.unblockSource(externalId)
+        preferences?.markBlockedSourceDeleted(externalId)
+        triggerSilentGistSync()
+    }
+
+    suspend fun getBlockedFallbackSources(track: Track): List<BlockedFallbackSourceEntity> =
+        fallbackResolver?.getBlockedSourcesForTrack(track).orEmpty()
+
+    suspend fun getSavedFallbackMapping(track: Track): FallbackMappingEntity? =
+        fallbackResolver?.getSavedMapping(track)
 
     suspend fun getSavedFallbackMapping(trackId: Long): FallbackMappingEntity? =
         fallbackResolver?.getSavedMapping(trackId)

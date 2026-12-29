@@ -19,8 +19,10 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode"
             android:exported="true"
             android:launchMode="singleTop"
+            android:resizeableActivity="true"
             android:theme="@style/Theme.CloudPulse"
             android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
             <intent-filter>

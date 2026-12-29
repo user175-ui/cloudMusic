@@ -11,12 +11,15 @@ import com.cloudpulse.music.data.fallback.AudioFallbackResolver
 import com.cloudpulse.music.data.fallback.BilibiliAudioClient
 import com.cloudpulse.music.data.local.AppDatabase
 import com.cloudpulse.music.data.local.AudioCacheManager
+import com.cloudpulse.music.data.local.CustomBackgroundStore
+import com.cloudpulse.music.data.local.ImpulseResponseStore
 import com.cloudpulse.music.data.local.PageCacheStore
 import com.cloudpulse.music.data.local.TrackDownloadManager
 import com.cloudpulse.music.data.local.UserPreferences
 import com.cloudpulse.music.data.sync.GitHubGistSyncManager
 import com.cloudpulse.music.player.EqualizerAudioProcessor
 import com.cloudpulse.music.player.PlayerController
+import com.cloudpulse.music.player.SoundEffectAudioProcessor
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -71,7 +74,11 @@ class AppContainer(context: Context) {
         preferences = preferences,
         gistSyncManager = gistSyncManager
     )
+    val impulseResponseStore = ImpulseResponseStore(appContext)
+    val customBackgroundStore = CustomBackgroundStore(appContext)
     @OptIn(UnstableApi::class)
     val equalizerProcessor = EqualizerAudioProcessor()
+    @OptIn(UnstableApi::class)
+    val soundEffectProcessor = SoundEffectAudioProcessor()
     val playerController = PlayerController(appContext, repository, preferences)
 }

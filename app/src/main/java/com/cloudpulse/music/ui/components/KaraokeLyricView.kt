@@ -48,6 +48,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloudpulse.music.data.model.LyricLine
@@ -76,7 +77,9 @@ fun AppleMusicLyricList(
     isDarkSurface: Boolean,
     onSeek: (Long) -> Unit,
     onTapBlank: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lyricFontSize: TextUnit = 22.sp,
+    lyricLineHeight: TextUnit = 30.sp
 ) {
     val listState = rememberLazyListState()
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
@@ -207,6 +210,8 @@ fun AppleMusicLyricList(
                             positionProvider = { smoothPosState.value },
                             fgColor = fgColor,
                             isDarkSurface = isDarkSurface,
+                            fontSize = lyricFontSize,
+                            lineHeight = lyricLineHeight,
                             onSeek = handleSeek,
                             onTapBlank = onTapBlank
                         )
@@ -215,6 +220,8 @@ fun AppleMusicLyricList(
                             text = line.text,
                             timeMs = line.timeMs,
                             color = fgColor,
+                            fontSize = lyricFontSize,
+                            lineHeight = lyricLineHeight,
                             onSeek = handleSeek,
                             onTapBlank = onTapBlank
                         )
@@ -307,16 +314,18 @@ private fun KaraokeWordLineCanvas(
     positionProvider: () -> Long,
     fgColor: Color,
     isDarkSurface: Boolean,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
     onSeek: (Long) -> Unit,
     onTapBlank: () -> Unit
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val baseStyle = remember {
+    val baseStyle = remember(fontSize, lineHeight) {
         TextStyle(
-            fontSize = 22.sp,
+            fontSize = fontSize,
             fontWeight = FontWeight.Bold,
-            lineHeight = 30.sp
+            lineHeight = lineHeight
         )
     }
 
@@ -325,7 +334,7 @@ private fun KaraokeWordLineCanvas(
         val lineSpacingPx = with(density) { 4.dp.toPx() }
         val topPadPx = with(density) { 2.dp.toPx() }
 
-        val lineLayout = remember(words, maxWidthPx, density) {
+        val lineLayout = remember(words, maxWidthPx, density, baseStyle) {
             val positioned = ArrayList<PositionedWord>(words.size)
             val lineBounds = ArrayList<Pair<ClosedFloatingPointRange<Float>, Float>>()
             var cursorX = 0f
@@ -470,6 +479,8 @@ private fun PlainLyricLineText(
     text: String,
     timeMs: Long,
     color: Color,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
     onSeek: (Long) -> Unit,
     onTapBlank: () -> Unit
 ) {
@@ -477,9 +488,9 @@ private fun PlainLyricLineText(
     Text(
         text = text,
         color = color,
-        fontSize = 22.sp,
+        fontSize = fontSize,
         fontWeight = FontWeight.Bold,
-        lineHeight = 30.sp,
+        lineHeight = lineHeight,
         onTextLayout = { layoutState.value = it },
         modifier = Modifier
             .pointerInput(timeMs) {

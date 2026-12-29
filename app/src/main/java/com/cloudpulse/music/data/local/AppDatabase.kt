@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -67,7 +68,10 @@ data class SearchHistoryEntity(
     val updatedAt: Long
 )
 
-@Entity(tableName = "fallback_source_mappings")
+@Entity(
+    tableName = "fallback_source_mappings",
+    indices = [Index(value = ["trackSignature"])]
+)
 data class FallbackMappingEntity(
     @PrimaryKey val trackId: Long,
     val provider: String,
@@ -77,7 +81,18 @@ data class FallbackMappingEntity(
     val matchedAuthor: String,
     val durationMs: Long,
     val isManual: Boolean,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val trackSignature: String = ""
+)
+
+@Entity(tableName = "blocked_fallback_sources")
+data class BlockedFallbackSourceEntity(
+    @PrimaryKey val externalId: String,
+    val trackId: Long = 0L,
+    val trackSignature: String = "",
+    val title: String = "",
+    val author: String = "",
+    val blockedAt: Long = 0L
 )
 
 @Entity(tableName = "local_liked_tracks")
@@ -160,12 +175,15 @@ interface MusicDao {
     @Query("DELETE FROM search_history")
     suspend fun clearSearchHistory()
 
-    // 备用音源映射（按网易云 trackId 记忆 B站 bvid/cid）
+    // 备用音源映射（按网易云 trackId 记忆 B站 bvid/cid，并支持同歌签名兜底）
     @Query("SELECT * FROM fallback_source_mappings ORDER BY updatedAt DESC")
     suspend fun getAllFallbackMappings(): List<FallbackMappingEntity>
 
     @Query("SELECT * FROM fallback_source_mappings WHERE trackId = :trackId LIMIT 1")
     suspend fun getFallbackMapping(trackId: Long): FallbackMappingEntity?
+
+    @Query("SELECT * FROM fallback_source_mappings WHERE trackSignature = :signature AND isManual = 1 ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getManualFallbackMappingBySignature(signature: String): FallbackMappingEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFallbackMapping(entity: FallbackMappingEntity)
@@ -175,6 +193,34 @@ interface MusicDao {
 
     @Query("DELETE FROM fallback_source_mappings WHERE trackId = :trackId")
     suspend fun deleteFallbackMapping(trackId: Long)
+
+    // 已屏蔽的 B 站备用音源（按 bvid 全局过滤，同时记录所属曲目便于恢复）
+    @Query("SELECT * FROM blocked_fallback_sources ORDER BY blockedAt DESC")
+    suspend fun getAllBlockedFallbackSources(): List<BlockedFallbackSourceEntity>
+
+    @Query("SELECT externalId FROM blocked_fallback_sources")
+    suspend fun getAllBlockedExternalIds(): List<String>
+
+    @Query(
+        """
+        SELECT * FROM blocked_fallback_sources
+        WHERE trackId = :trackId OR (:signature != '' AND trackSignature = :signature)
+        ORDER BY blockedAt DESC
+        """
+    )
+    suspend fun getBlockedFallbackSourcesForTrack(
+        trackId: Long,
+        signature: String
+    ): List<BlockedFallbackSourceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBlockedFallbackSource(entity: BlockedFallbackSourceEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBlockedFallbackSources(entities: List<BlockedFallbackSourceEntity>)
+
+    @Query("DELETE FROM blocked_fallback_sources WHERE externalId = :externalId")
+    suspend fun deleteBlockedFallbackSource(externalId: String)
 
     // 本地红心兜底（用于网易云服务端拒收的下架/无版权灰歌）
     @Query("SELECT * FROM local_liked_tracks ORDER BY likedAt DESC")
@@ -203,9 +249,10 @@ interface MusicDao {
         DownloadedTrackEntity::class,
         SearchHistoryEntity::class,
         FallbackMappingEntity::class,
+        BlockedFallbackSourceEntity::class,
         LocalLikedTrackEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -253,11 +300,35 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `fallback_source_mappings` ADD COLUMN `trackSignature` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_fallback_source_mappings_trackSignature` ON `fallback_source_mappings` (`trackSignature`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `blocked_fallback_sources` (
+                        `externalId` TEXT NOT NULL,
+                        `trackId` INTEGER NOT NULL,
+                        `trackSignature` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `blockedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`externalId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "cloudpulse.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .fallbackToDestructiveMigration(true)
             .build()
     }

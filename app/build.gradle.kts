@@ -14,8 +14,8 @@ android {
         applicationId = "com.cloudpulse.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.3.0"
+        versionCode = 12
+        versionName = "2.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -87,6 +87,7 @@ dependencies {
     // 图片与二维码
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.coil.gif)
     implementation(libs.zxing.core)
 
     testImplementation(libs.junit)

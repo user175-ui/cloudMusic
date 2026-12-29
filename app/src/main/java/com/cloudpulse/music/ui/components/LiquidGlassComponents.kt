@@ -22,8 +22,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import com.cloudpulse.music.ui.theme.LocalAdaptiveLayout
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
@@ -178,7 +184,7 @@ fun Modifier.liquidGlass(
 }
 
 /**
- * 悬浮液态玻璃迷你播放条（位于底部三 Tab 导航胶囊上方）。
+ * 悬浮液态玻璃迷你播放条（手机位于底部导航栏上方；大屏居中悬浮并附带上一首/下一首控制）。
  */
 @Composable
 fun LiquidMiniPlayerBar(
@@ -192,7 +198,10 @@ fun LiquidMiniPlayerBar(
     onClick: () -> Unit,
     onToggleLike: () -> Unit,
     onTogglePlay: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showTransportControls: Boolean = false,
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null
 ) {
     val colors = LocalCloudPulseColors.current
     val shape = RoundedCornerShape(26.dp)
@@ -268,6 +277,11 @@ fun LiquidMiniPlayerBar(
                     modifier = Modifier.size(20.dp)
                 )
             }
+            if (showTransportControls && onPrev != null) {
+                IconButton(onClick = onPrev, modifier = Modifier.size(36.dp)) {
+                    RoundedSkipPreviousIcon(tint = colors.fg, size = 19.dp)
+                }
+            }
             Spacer(Modifier.width(4.dp))
             Box(
                 modifier = Modifier
@@ -281,6 +295,12 @@ fun LiquidMiniPlayerBar(
                     RoundedPauseIcon(tint = colors.primaryBtnFg, size = 18.dp)
                 } else {
                     RoundedPlayIcon(tint = colors.primaryBtnFg, size = 18.dp)
+                }
+            }
+            if (showTransportControls && onNext != null) {
+                Spacer(Modifier.width(4.dp))
+                IconButton(onClick = onNext, modifier = Modifier.size(36.dp)) {
+                    RoundedSkipNextIcon(tint = colors.fg, size = 19.dp)
                 }
             }
         }
@@ -395,6 +415,166 @@ fun BottomTabBar(
 }
 
 /**
+ * 大屏（折叠屏展开态 / 平板 / 自由窗口）左侧液态玻璃悬浮导航栏：
+ * - Medium（compact rail, 76dp）：图标 + 精简小字标签垂直居中；
+ * - Expanded（expanded rail, 156dp）：图标 + 横向文字标签与柔和激活底色胶囊；
+ * 严格遵循深/浅双主题高对比度规范。
+ */
+@Composable
+fun LiquidNavigationRail(
+    backdrop: Backdrop,
+    activeTab: MainTab,
+    expanded: Boolean,
+    onSelectTab: (MainTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalCloudPulseColors.current
+    val railWidth = if (expanded) 156.dp else 76.dp
+    val capsuleShape = RoundedCornerShape(if (expanded) 28.dp else 26.dp)
+    val selectedItemBg = if (colors.isDark) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        Color.Black.copy(alpha = 0.085f)
+    }
+
+    Box(
+        modifier = modifier
+            .width(railWidth)
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .displayCutoutPadding()
+            .padding(
+                start = if (expanded) 14.dp else 10.dp,
+                end = if (expanded) 8.dp else 6.dp,
+                top = 12.dp,
+                bottom = 12.dp
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(
+                    backdrop = backdrop,
+                    shape = capsuleShape,
+                    blurRadiusPx = 18f,
+                    refractionHeightPx = 18f,
+                    refractionAmountPx = 34f
+                )
+                .clip(capsuleShape)
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    horizontal = if (expanded) 8.dp else 6.dp,
+                    vertical = if (expanded) 10.dp else 8.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            MainTab.entries.forEach { tab ->
+                val isSelected = tab == activeTab
+                val interactionSource = remember { MutableInteractionSource() }
+                val isPressed by interactionSource.collectIsPressedAsState()
+                val contentTint by animateColorAsState(
+                    targetValue = if (isSelected) colors.fg else colors.fgMuted,
+                    animationSpec = tween(durationMillis = 150),
+                    label = "railTint_${tab.name}"
+                )
+                val itemBg by animateColorAsState(
+                    targetValue = if (isSelected) selectedItemBg else Color.Transparent,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "railBg_${tab.name}"
+                )
+                val scale by animateFloatAsState(
+                    targetValue = when {
+                        isPressed -> 0.92f
+                        isSelected -> 1.02f
+                        else -> 1.0f
+                    },
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "railScale_${tab.name}"
+                )
+
+                if (expanded) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(itemBg)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { onSelectTab(tab) }
+                            )
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.title,
+                            tint = contentTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = tab.title,
+                            color = contentTint,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(itemBg)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { onSelectTab(tab) }
+                            ),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.title,
+                            tint = contentTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tab.title,
+                            color = contentTint,
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * 干净无硬框单曲行组件。
  */
 @Composable
@@ -408,6 +588,8 @@ fun TrackRowItem(
     onMoreClick: () -> Unit
 ) {
     val colors = LocalCloudPulseColors.current
+    val adaptive = LocalAdaptiveLayout.current
+    val showDurationOnWide = adaptive.contentWidth >= 680.dp && track.durationMs > 0L
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -496,6 +678,16 @@ fun TrackRowItem(
                     softWrap = false
                 )
             }
+        }
+        if (showDurationOnWide) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = formatDurationMs(track.durationMs),
+                color = colors.fgMuted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false
+            )
         }
         IconButton(onClick = onMoreClick, modifier = Modifier.size(36.dp)) {
             Icon(
